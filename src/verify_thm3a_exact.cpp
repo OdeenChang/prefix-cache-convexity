@@ -64,7 +64,7 @@ double sim(int k, double A, double B, int mode, int n_phases) {
     bool is_radix = (mode == 0 || mode == 1 || mode == 4);
     int occ = 0; uint64_t aclk = 0; double L_clk = 0.0;
     double p_new = 0.5, p_ver = 0.9;
-    const double eta = 1.0 / 256.0, r_min = 0.10, M_max = 1.0;
+    const double eta = 1.0 / 2048.0, r_min = 0.08, M_max = 2.0;
     int S_cap = std::max(1, k / 10);
 
     auto gh_add = [&](int u) {
@@ -169,7 +169,7 @@ double sim(int k, double A, double B, int mode, int n_phases) {
             }
         }
         aclk++;
-        double r_hat = std::clamp(p_new / std::max(0.05, p_ver), r_min, M_max);
+        double r_hat = std::clamp(p_new / std::max(0.05, p_ver), r_min, 1.0);
         for (int idx = 0; idx < L; ++idx) {
             int i = is_radix ? idx : (L - 1 - idx);
             int u = blks[i];
@@ -190,7 +190,7 @@ double sim(int k, double A, double B, int mode, int n_phases) {
                 key[u] = L_clk + (A + B * i);
                 if (!is_radix) { gen[u]++; hp.push({key[u], lacc[u], u, gen[u]}); }
             } else if (mode == 6) {
-                double mult = (was || ig) ? M_max : r_hat;
+                double mult = (was || ig) ? std::min(M_max, 1.0 + 0.2 * std::log1p(hcnt[u])) : r_hat;
                 key[u] = L_clk + mult * (A + B * i);
                 gen[u]++; hp.push({key[u], lacc[u], u, gen[u]});
             }

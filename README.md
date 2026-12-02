@@ -3,7 +3,7 @@
 **The Price of Prefix-Closure, Throughput–Tail-Latency Tradeoffs, and Competitive Eviction for LLM Serving**
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24739445.svg)](https://doi.org/10.5281/zenodo.24739445)
-[![Paper PDF](https://img.shields.io/badge/Paper-PDF%20(12%20pages%2C%20v3)-b31b1b.svg)](paper/main.pdf)
+[![Paper PDF](https://img.shields.io/badge/Paper-PDF%20(13%20pages%2C%20v3)-b31b1b.svg)](paper/main.pdf)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20%20%2F%20OpenMP-00599C.svg)](#quick-start)
 
@@ -51,8 +51,8 @@ In LLM prefix caching (vLLM, SGLang, Mooncake), recomputing a missing KV block a
 | **`Mooncake-Tool` 4k / 16k** | 19.49% / 35.28% | 21.26% / 33.59% | **23.86% / 37.23%** | 23.93% / 33.68% | 23.92% / 37.19% | 24.99% / 36.19% | **24.34% / 37.73%** | 40.80% / 42.60% |
 
 - **3-Stage Component Ablation:** Full `Gap-APL` beats fixed-multiplier `Gap-Landlord` ($m\equiv 1$) on **14/14** settings and `LRU` on **14/14** settings; EWMA suppresses single-turn floods (`+1.30 pp` on `freeinference 16k`, `+1.69 pp` on `MC-Conv 2k`), while bounded ghost rescue eliminates EWMA over-filtering (`+1.91 pp` on `MC-Conv 16k`, `+1.54 pp` on `MC-Tool 16k`, `+0.60 pp` on `chutes 16k`).
-- **20-Seed CRN Closed-Loop Metastability + No-Burst Control (3,800 runs):** On homogeneous agents at $\lambda = 2.2$, no-burst collapse is **0/20** for every policy vs. **10/20–13/20** post-burst; on heterogeneous skew + 45% single-turn floods at $\lambda = 4.5$ (no-burst $\le 1/20$), `Gap-APL` halves post-burst collapse to **5/20 (25%)** vs. **10/20 (50%)** for `Radix-RR` and **9/20 (45%)** for `Radix-LRU`.
-- **Real RTX 5060 GPU (`Qwen2.5-7B-Instruct`, 28 layers, 4-bit NF4 / bf16 SDPA):** Marginal 256-token prefill fits $T(d) = 194.614 + 0.013472\,d$ ms ($R^2 = 0.99979$); head-recompute stitching yields mean KV rel-$L_2 = 0.0075$, logit cosine `0.999967`, identical top-1 next token on the tested 2048-token prompt; at $L=8192$ ($m=4$), `Tail-RR` takes **`6,292.5 ms`** (`1.22x` LRU), `LRU` takes **`5,158.1 ms`**, and `Head-RR` takes **`3,950.5 ms`** (`0.77x` LRU total, $C_{\max} = 987.6\text{ ms}$).
+- **20-Seed True-CRN Closed-Loop Metastability + No-Burst Control (3,800 runs, pre-generated exogenous trace + exact Algorithm 1):** On homogeneous agents at $\lambda_{\mathrm{session}} = 0.8$ (`3.64 turns/s`), `Radix-RR` loses `-13.1 pp` CSR and reverses P99 TTFT (`0.130s` vs. `0.113s` LRU); at $\lambda_{\mathrm{session}} = 2.2$, no-burst collapse is **0/20** for all five policies vs. **9/20** post-burst. On heterogeneous skew + 45% single-turn floods at $\lambda_{\mathrm{session}} = 4.5$ (no-burst **0/20** all), `Gap-APL` lowers collapse to **9/20 (45%)** vs. **11/20 (55%)** for all four baselines while retaining `15.0%` CSR (`12.0x` LRU) and cutting P99 TTFT (`2.88s` vs. `3.56s` LRU).
+- **Real RTX 5060 GPU (`Qwen2.5-7B-Instruct`, 28 layers, 4-bit NF4 / bf16 SDPA):** Marginal 256-token prefill across all 9 measured depths fits $T(d) = 194.614 + 0.013472\,d$ ms ($R^2 = 0.99979$); head-recompute stitching yields mean KV rel-$L_2 = 0.0075$, logit cosine `0.999967`, identical top-1 next token on the tested 2048-token prompt; at $L=8192$ ($m=4$), estimated aggregate time (`4x` representative return median) is **`6,292.5 ms`** for `Tail-RR` (`1.22x` LRU, `1,573.1 ms` per return), **`5,158.1 ms`** for `LRU`, and **`3,950.5 ms`** for `Head-RR` (`0.77x` LRU, `987.6 ms` per return).
 
 <p align="center">
   <img src="paper/figures/fig5_adversarial_and_ablation.png" width="98%" alt="Theorem 3 verification, APL 3-stage component ablation, and Zombie-Tail fix">

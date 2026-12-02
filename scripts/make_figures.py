@@ -152,8 +152,8 @@ def make_fig2():
     ins.bar([0, 1, 2], bars, color=bcols, width=0.55)
     ins.set_xticks([0, 1, 2])
     ins.set_xticklabels(["LRU", "Tail-RR", "Head-RR"])
-    ins.set_ylabel("Total (s)", fontsize=7)
-    ins.set_title("GPU Total ($L=8\\mathrm{K}, m=4$)", fontsize=7.4)
+    ins.set_ylabel("Est. Tot. (s)", fontsize=6.8)
+    ins.set_title("GPU Est. Total ($L=8\\mathrm{K}, m=4$)", fontsize=7.0)
     ins.tick_params(labelsize=7)
     for idx, val in enumerate(bars):
         ins.text(idx, val + 0.18, f"{val:.2f}s", ha="center", fontsize=6.5, fontweight="bold")
@@ -258,7 +258,7 @@ def make_fig4():
     ins2.set_xticks(np.arange(len(cp_lbls)))
     ins2.set_xticklabels(cp_lbls)
     ins2.set_ylabel("Coll. / 20", fontsize=6.8)
-    ins2.set_title("Burst @ $\\lambda_{\\mathrm{sess}}=4.5$ (No-Burst: $\\leq 1$/20)", fontsize=6.5)
+    ins2.set_title("Burst @ $\\lambda_{\\mathrm{sess}}=4.5$ (No-Burst: 0/20 all)", fontsize=6.5)
     ins2.tick_params(labelsize=6.5)
     for idx, v in enumerate(b_het):
         ins2.text(idx, v + 0.5, f"{v}/20", ha="center", fontsize=6.0, fontweight="bold")
@@ -285,10 +285,10 @@ def make_fig5(all_rows, zombie_pairs):
         "Radix-RR": ([870.4, 4096.0, 20224.0], "v", ":"),
         "Gap-S3FIFO": ([849.0, 3995.3, 19726.5], "d", "-."),
         "Gap-SIEVE": ([870.4, 4096.0, 20224.0], "^", ":"),
-        "Gap-APL": ([2.0, 2.0, 2.0], "*", "-"),
+        "Gap-APL": ([1.0, 1.0, 1.0], "*", "-"),
     }
     for name, (vals, mk, ls) in series.items():
-        lbl = "S3-FIFO (emp.)" if name == "Gap-S3FIFO" else name
+        lbl = "S3-FIFO (emp.)" if name == "Gap-S3FIFO" else ("Gap-APL (exact)" if name == "Gap-APL" else name)
         ax1.plot(ba, vals, marker=mk, ls=ls, color=COLORS[name], lw=2.2 if name == "Gap-APL" else 1.5,
                  markersize=7.5 if name == "Gap-APL" else 4.5, label=lbl)
     ax1.set_xscale("log")
@@ -296,10 +296,10 @@ def make_fig5(all_rows, zombie_pairs):
     ax1.xaxis.set_minor_formatter(plt.NullFormatter())
     ax1.set_xticks(ba)
     ax1.set_xticklabels(["0.2", "1.0", "5.0"])
-    ax1.set_ylim(0.8, 55000)
+    ax1.set_ylim(0.5, 55000)
     ax1.set_xlabel("Cost Slope $\\beta / \\alpha$")
     ax1.set_ylabel("Post-Warmup Ratio ($k=128$, log)")
-    ax1.set_title("(a) Thm. 3: $20{,}224\\times$ vs. $2.0\\times$")
+    ax1.set_title("(a) Thm. 3: $20{,}224\\times$ vs. $1.0\\times$")
     ax1.legend(loc="center left", fontsize=6.8)
 
     # Panel (b): 3-Stage APL Component Ablation (Delta CSR over Fixed Gap-Landlord m=1)
