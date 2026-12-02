@@ -1,0 +1,124 @@
+{
+  "gpu": "NVIDIA GeForce RTX 5060 Laptop GPU",
+  "model": "/home/odeen/01-projects/zhike/models/Qwen2.5-7B-Instruct",
+  "quantization": "4-bit NF4 weights, bf16 SDPA attention",
+  "depth_sweep": [
+    {
+      "depth_tokens": 0,
+      "chunk_tokens": 256,
+      "total_ms": 192.821,
+      "clone_ms": 0.0,
+      "pure_prefill_ms": 192.821,
+      "std_ms": 4.797
+    },
+    {
+      "depth_tokens": 512,
+      "chunk_tokens": 256,
+      "total_ms": 201.804,
+      "clone_ms": 0.0,
+      "pure_prefill_ms": 201.804,
+      "std_ms": 0.385
+    },
+    {
+      "depth_tokens": 1024,
+      "chunk_tokens": 256,
+      "total_ms": 208.252,
+      "clone_ms": 0.0,
+      "pure_prefill_ms": 208.252,
+      "std_ms": 0.742
+    },
+    {
+      "depth_tokens": 2048,
+      "chunk_tokens": 256,
+      "total_ms": 222.182,
+      "clone_ms": 0.0,
+      "pure_prefill_ms": 222.182,
+      "std_ms": 0.652
+    },
+    {
+      "depth_tokens": 4096,
+      "chunk_tokens": 256,
+      "total_ms": 249.855,
+      "clone_ms": 0.0,
+      "pure_prefill_ms": 249.855,
+      "std_ms": 0.664
+    },
+    {
+      "depth_tokens": 6144,
+      "chunk_tokens": 256,
+      "total_ms": 278.577,
+      "clone_ms": 0.0,
+      "pure_prefill_ms": 278.577,
+      "std_ms": 3.062
+    },
+    {
+      "depth_tokens": 8192,
+      "chunk_tokens": 256,
+      "total_ms": 306.889,
+      "clone_ms": 0.0,
+      "pure_prefill_ms": 306.889,
+      "std_ms": 7.314
+    },
+    {
+      "depth_tokens": 12288,
+      "chunk_tokens": 256,
+      "total_ms": 359.876,
+      "clone_ms": 0.0,
+      "pure_prefill_ms": 359.876,
+      "std_ms": 1.39
+    },
+    {
+      "depth_tokens": 16384,
+      "chunk_tokens": 256,
+      "total_ms": 414.132,
+      "clone_ms": 0.0,
+      "pure_prefill_ms": 414.132,
+      "std_ms": 1.077
+    }
+  ],
+  "linear_fit": {
+    "chunk_tokens": 256,
+    "alpha_ms": 194.614,
+    "beta_ms_per_token": 0.0134719,
+    "r_squared": 0.99979,
+    "crossover_tokens": 14446.0
+  },
+  "theorem1_gpu_verification": {
+    "L_tokens": 4096,
+    "m_trajectories": 4,
+    "evict_per_traj_tokens": 1024,
+    "causal_kv_max_abs_diff_bf16": 2.0,
+    "lru_total_ms": 2149.454,
+    "lru_max_ms": 2149.454,
+    "tail_rr_total_ms": 2923.607,
+    "tail_rr_max_ms": 730.902,
+    "tail_rr_over_lru_total": 1.3602,
+    "head_rr_total_ms": 2257.753,
+    "head_rr_max_ms": 564.438,
+    "head_rr_over_lru_total": 1.0504,
+    "tail_over_head_ratio": 1.2949
+  },
+  "head_stitch_verification": {
+    "L_tokens": 2048,
+    "head_recompute_tokens": 512,
+    "mean_kv_rel_l2": 0.007472,
+    "max_kv_rel_l2": 0.012241,
+    "next_token_top1_match": true,
+    "logit_cosine_similarity": 0.99996746,
+    "max_logit_abs_diff": 0.15625
+  },
+  "theorem1_gpu_8192": {
+    "L_tokens": 8192,
+    "m_trajectories": 4,
+    "seg_tokens": 2048,
+    "lru_total_ms": 5158.13,
+    "lru_max_ms": 5158.13,
+    "tail_rr_total_ms": 6292.48,
+    "tail_rr_max_ms": 1573.12,
+    "tail_rr_over_lru": 1.2199,
+    "head_rr_total_ms": 3950.54,
+    "head_rr_max_ms": 987.63,
+    "head_rr_over_lru": 0.7659,
+    "tail_over_head_ratio": 1.5928
+  }
+}
