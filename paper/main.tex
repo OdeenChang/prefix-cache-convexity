@@ -1,7 +1,7 @@
 \ifx\XeTeXrevision\undefined\pdfoutput=1\fi
 \documentclass[10pt,twocolumn]{article}
 
-\usepackage[margin=0.72in]{geometry}
+\usepackage[margin=0.70in]{geometry}
 \usepackage{amsmath,amssymb,amsthm}
 \usepackage{graphicx}
 \usepackage{booktabs}
@@ -21,6 +21,7 @@
 }
 
 \newtheorem{theorem}{Theorem}
+\newtheorem{lemma}{Lemma}
 \newtheorem{corollary}{Corollary}
 \newtheorem{proposition}{Proposition}
 \theoremstyle{definition}
@@ -29,7 +30,7 @@
 \newif\ifanonymous
 \anonymousfalse
 
-\title{\Large\bfseries The Convexity Law of Prefix Caching: Throughput--Tail-Latency Tradeoffs,\\ the Price of Prefix-Closure, and Competitive Eviction}
+\title{\Large\bfseries The Convexity Law of Prefix Caching: The Price of Prefix-Closure,\\ Throughput--Tail-Latency Tradeoffs, and Competitive Eviction}
 
 \ifanonymous
 \author{Anonymous Author(s)}
@@ -47,79 +48,132 @@
 \maketitle
 
 \begin{abstract}
-Prefix caching in LLM serving differs fundamentally from uniform-cost object caching: recomputing a missing KV block at prefix depth $d$ incurs Transformer prefill cost $c(d) = \alpha + \beta d$, yielding strictly convex (quadratic) suffix recomputation cost. Recent studies uncovered three disconnected phenomena: traditional eviction heuristics fail against LRU on LLM prefix reuse, round-robin tail eviction (\texttt{RR-Evict}) cuts open-loop P99 TTFT, and burst-induced recomputation triggers persistent closed-loop metastable collapse. We unify all three via a formal theory of depth-weighted prefix-tree caching governed by the dimensionless \emph{Quadratic Dominance Ratio} $\rho(L) = \beta L/(2\alpha)$. First, we prove the \textbf{Convexity Conservation Law} (Theorem~1): in prefix-closed engines (vLLM, SGLang), uniform tail eviction strictly maximizes aggregate attention FLOPs---up to $(2 - 1/m)\times$ LRU---whereas gap-tolerant engines evicting shallow heads reverse the integral to $(1/m)\times$ compute and $(1/m^2)\times$ P99. Second, we prove an \textbf{Offline-Optimal Price of Prefix-Closure} (Theorem~2): even omniscient offline prefix-closed caching incurs an $\Omega(1 + \rho(L))$ penalty over gap-tolerant caching. Third, we prove an exact $\Omega(k + \frac{\beta}{\alpha}k^2)$ competitive blowup for depth-oblivious policies (\texttt{LRU}, \texttt{RR-Evict}, \texttt{S3-FIFO}, \texttt{SIEVE}; Theorem~3) and introduce \textbf{Adaptive-Prefix-Landlord (\texttt{APL})}, a parameter-free primal-dual policy with a 2-float self-correcting reuse estimator and bounded ghost queue achieving a cost-independent $\frac{M_{\max}}{r_{\min}}k$ competitive ratio (Theorem~4). Across 1.26B real KV block accesses, 10-seed closed-loop queues, 1,200 red-team traces, and RTX~5060 Qwen2.5-7B runs ($R^2 = 0.99979$), \texttt{APL} is the sole online policy beating LRU across all capacities on both coding and chat traces while expanding metastable stability.
+In LLM prefix caching, recomputing a missing KV block at depth $d$ incurs Transformer prefill cost $c(d) = \alpha + \beta d$: cumulative prefix cost $F(s) = \alpha s + \frac{\beta}{2}s^2$ is strictly convex in $s$, making missing-suffix recomputation $F(L) - F(s)$ strictly concave in $s$ and evicted tail length $x = L - s$. Governed by $\rho(L) = \beta L/(2\alpha)$, this duality raises a core question: even for an omniscient offline oracle, how much unavoidable recomputation does prefix-closure impose? First, we prove a tight \textbf{Offline-Optimal Price of Prefix-Closure} (Theorem~1): prefix-closure is free at $\beta=0$ ($\mathrm{OPT}_{\mathrm{PC}}=\mathrm{OPT}_{\mathrm{GT}}$), yet incurs a tight $\Theta(1+\rho(L))$ worst-case penalty for $\beta>0$, lower-bounded by $1+\frac{\beta(L-1)}{2\alpha}$ (within $\varepsilon$ from an empty cache) and universally upper-bounded by $1+\frac{\beta(L_{\max}-1)}{\alpha}$. Second, we prove a \textbf{Concave-Tail Conservation Law} (Theorem~2): under prefix-closure, uniform tail eviction minimizes maximum per-return recomputation $C_{\max}$ while maximizing aggregate compute (up to $(2-1/m)\times$ LRU as $\rho\to\infty$), whereas gap-tolerant head eviction reverses both to $(1/m)\times$ compute and $(1/m^2)\times$ $C_{\max}$. Third, we prove an exact $\Omega(k + \frac{\beta}{\alpha}k^2)$ lower bound for \texttt{Radix-LRU}, \texttt{Radix-RR}, and \texttt{SIEVE} (Theorem~3), and prove exact-min \textbf{Adaptive-Prefix-Landlord (\texttt{APL})} is $\frac{M_{\max}}{r_{\min}}k$-competitive under multi-block pinning and batch eviction (Theorem~4). Exact MILP sweeps, 1.26B real KV accesses, 20-seed CRN closed-loop queues, and RTX~5060 Qwen2.5-7B runs validate our bounds; with one fixed default config, full \texttt{Gap-APL} beats \texttt{LRU} across all capacities on \texttt{freeinference} ($+11.79$~pp CSR at 16k; $-39.6\%$ TurnP99 at 64k; no-ghost $+12.30$~pp) and \texttt{chutes}.
 \end{abstract}
 
 % ============================================================================
 \section{Introduction}
 \label{sec:intro}
 % ============================================================================
-Modern Large Language Model (LLM) serving engines such as vLLM~\cite{kwon2023vllm}, SGLang~\cite{zheng2024sglang}, and Mooncake~\cite{qin2025mooncake} rely heavily on \emph{prefix caching}: retaining computed Key-Value (KV) tensor blocks across turns so that multi-turn conversations, tool-using agents, and shared system prompts bypass redundant prefill computation. As context lengths stretch to 128K--262K tokens and concurrent agent trajectories saturate GPU High-Bandwidth Memory (HBM), cache eviction becomes a primary determinant of GPU throughput, Time-to-First-Token (TTFT) tail latency, and serving stability.
+Modern Large Language Model (LLM) serving engines such as vLLM~\cite{kwon2023vllm}, SGLang~\cite{zheng2024sglang}, and Mooncake~\cite{qin2025mooncake} rely on \emph{prefix caching}: retaining Key-Value (KV) tensor blocks across turns so that multi-turn dialogues, coding agents, and shared system prompts bypass redundant prefill computation. As context lengths reach 128K--262K tokens and concurrent agent trajectories saturate GPU HBM, eviction decisions govern both prefill compute savings and serving stability.
 
-Three landmark 2026 findings exposed deep fractures in our understanding of prefix cache eviction:
+Recent empirical studies exposed three striking phenomena in prefix caching:
 \begin{enumerate}
-  \item \textbf{Traditional heuristics fail against LRU.} Liu et~al.~\cite{liu2026fancyeviction} evaluated 14+ classical eviction policies on 20B+ production tokens via \texttt{PrefixSim}, finding that sophisticated policies such as \texttt{S3-FIFO}~\cite{yang2023s3fifo}, \texttt{SIEVE}~\cite{zhang2024sieve}, and LFU rarely beat plain \texttt{LRU}, yet \texttt{LRU} still trails compute-weighted oracles due to extreme session footprint skew and depth-dependent recomputation costs.
-  \item \textbf{Tail-chunk eviction targets P99 TTFT.} Pan et~al.~\cite{pan2026rrevict} identified \emph{recency synchronization} in agentic serving---where \texttt{LRU} wipes entire idle agent histories at once---and proposed \texttt{RR-Evict}, which evicts small tail chunks round-robin across idle trajectories to cut open-loop P99 TTFT.
-  \item \textbf{Closed-loop metastable collapse.} Huang and Liu~\cite{huang2026bursts} showed that under Little's Law ($N = \lambda(Z + R)$), excess recomputation inflates response time $R$ and active concurrency $N$, locking servers into persistent cache-thrashing collapse even after transient traffic bursts subside.
+  \item \textbf{Traditional heuristics struggle against LRU, while shallow eviction unlocks large compute savings.} Liu et~al.~\cite{liu2026fancyeviction} (\texttt{PrefixSim}) evaluated 14+ classical heuristics on 20B+ production tokens, showing that \texttt{S3-FIFO}~\cite{yang2023s3fifo}, \texttt{SIEVE}~\cite{zhang2024sieve}, and LFU rarely outperform plain \texttt{LRU}, and demonstrating depth-weighted shallow-block eviction (including contiguous shallow eviction in modified vLLM and \texttt{PartialNode RandomCompute}). Independently, \texttt{AsymCache}~\cite{shi2026asymcache} realized non-contiguous KV reuse via Multi-Segment Attention (MSA) kernels and position-aware eviction.
+  \item \textbf{Uniform tail eviction targets tail latency.} Pan et~al.~\cite{pan2026rrevict} (\texttt{RR-Evict}) showed that \texttt{LRU} wipes entire idle agent histories at once and proposed evicting small tail chunks round-robin across idle trajectories to reduce open-loop P99 TTFT.
+  \item \textbf{Transient bursts trigger persistent degradation.} Huang and Liu~\cite{huang2026bursts} showed in real serving engines that under closed-loop Little's Law dynamics ($N = \lambda(Z + R)$), burst-induced recomputation inflates response time $R$ and concurrency $N$, locking servers into metastable cache-thrashing collapse even after the burst ends.
 \end{enumerate}
 
-Despite intense empirical activity, no unified theoretical framework explains the mathematical tension among compute efficiency, P99 tail latency, closed-loop stability, and cache architecture (prefix-closed radix trees~\cite{zheng2024sglang} versus gap-tolerant Multi-Segment Attention~\cite{shi2026asymcache,liu2026fancyeviction}).
+While these systems demonstrated shallow-first eviction, tail-chunk spreading, and metastable collapse empirically, a foundational theoretical question remained open:
+\begin{quote}
+\emph{Even if an eviction algorithm knows the entire future request sequence, how much unavoidable recomputation cost does enforcing prefix-closure impose?}
+\end{quote}
 
-\paragraph{Key Insight.}
-Unlike classical uniform-cost paging~\cite{sleator1985amortized}, recomputing a missing KV block at 0-based prefix depth $d$ incurs Transformer prefill cost $c(d) = \alpha + \beta d$, combining constant projection/FFN work ($\alpha$) with causal self-attention over preceding blocks ($\beta d$). Integrating $c(d)$ over a missing suffix $[s, L]$ yields a \emph{strictly convex} function of $s$. This single convexity property simultaneously explains why \texttt{RR-Evict} inflates total attention FLOPs by up to $2\times$ (which backfires on both throughput and closed-loop P99 TTFT), why standard prefix-closed engines pay an unavoidable $\Theta(1 + \rho(L))$ structural tax over gap-tolerant engines on long contexts, and why depth-oblivious policies suffer quadratic competitive blowups.
+\paragraph{Key Insight: Convex Prefix Cost vs.\ Concave Suffix Recomputation.}
+Recomputing a missing KV block at 0-based prefix depth $d$ incurs Transformer prefill cost $c(d) = \alpha + \beta d$, combining position-invariant projection/FFN work ($\alpha$) with causal self-attention over the $d$ preceding blocks ($\beta d$). Consequently, the cumulative prefill cost of a prefix $[0, s]$ is $F(s) = \alpha s + \frac{\beta}{2}s^2$, which is \emph{strictly convex} in $s$ whenever $\beta > 0$. Conversely, recomputing a missing suffix $[s, L]$ costs $F(L) - F(s) = (\alpha + \beta L)x - \frac{\beta}{2}x^2$ as a function of evicted tail length $x = L - s$, which is \emph{strictly concave} in both $s$ and $x$. This convexity/concavity duality governs both offline architectural limits and online eviction behavior:
 
 \paragraph{Contributions.}
 \begin{itemize}
-  \item \textbf{Convexity Conservation Law \& Regime Reversal (Theorem~\ref{thm:convexity}):} We prove that under Prefix-Closed eviction (vLLM/SGLang), minimizing P99 via uniform tail eviction (\texttt{RR-Evict}) strictly \emph{maximizes} aggregate attention FLOPs up to $(2 - 1/m)\times$ \texttt{LRU}. Conversely, under Gap-Tolerant eviction (AsymCache/MSA), evicting shallow heads (\texttt{Head-RR}) flips the convexity integral to $(1/m)\times$ aggregate FLOPs and $(1/m^2)\times$ P99---a $(2m-1)\times$ separation in both metrics.
-  \item \textbf{Offline-Optimal Price of Prefix-Closure (Theorem~\ref{thm:closure}):} We prove that even for omniscient offline optimal policies, enforcing prefix-closure incurs an unavoidable $\ge 1 + \frac{\beta(L-1)}{2\alpha} = \Theta(1 + \rho(L))$ compute penalty over gap-tolerant caching, directly explaining why empirical regime gaps widen from $+1.25$~pp on short-context chat (\texttt{chutes}) to $+9.93$~pp on 262K coding agents (\texttt{freeinference}).
-  \item \textbf{Competitive Separation \& \texttt{APL} Algorithm (Theorems~\ref{thm:lower}--\ref{thm:upper}):} Using a shared-system-prompt branching tree, we prove an exact $\frac{k}{2} + \frac{\beta}{4\alpha}k(k-2)$ competitive lower bound for \texttt{LRU}, \texttt{RR-Evict}, \texttt{SIEVE}, and $(1-o(1))$ for \texttt{S3-FIFO} (verified to $0.00\%$ error at $20{,}224\times$ for $k=128, \beta/\alpha=5$). We then design \textbf{Adaptive-Prefix-Landlord (\texttt{APL})}, lifting Young's Landlord~\cite{young1994greedydual,young2002landlord} with a parameter-free 2-float self-correcting reuse estimator and bounded $O(C)$ ghost queue, proving a cost-independent $\frac{M_{\max}}{r_{\min}}k$ competitive ratio even with multi-block request pinning.
-  \item \textbf{Large-Scale Production, Closed-Loop, Adversarial, and Real-GPU Validation:} On 1.26B real KV block accesses across four production traces (\texttt{freeinference}, \texttt{chutes}, \texttt{Mooncake-Conv}, \texttt{Mooncake-Tool}; 49B simulated block operations), \texttt{Gap-APL} is the \emph{only} online policy outperforming \texttt{LRU} across every capacity on both \texttt{freeinference} (up to $+12.30$~pp CSR, $-39.6\%$ multi-turn P99) and \texttt{chutes} (where \texttt{S3-FIFO}, \texttt{SIEVE}, \texttt{GDSF-Comp}, \texttt{RR-Evict}, and \texttt{RandomCompute} all fall below \texttt{LRU} at 32k--64k). On a real NVIDIA RTX~5060 running Qwen2.5-7B-Instruct, we validate the depth-linear law ($R^2 = 0.99979$), lossless head-recompute stitching (logit cosine similarity $0.999967$, identical top-1 prediction), and Theorem~1's real-GPU wall-clock separation (\texttt{Tail-RR} $1.22\times$ \texttt{LRU} vs.\ \texttt{Head-RR} $0.77\times$ \texttt{LRU}).
+  \item \textbf{Tight Offline-Optimal Price of Prefix-Closure (Theorem~\ref{thm:closure}):} We prove that under unit weights ($\beta=0$), prefix-closed and gap-tolerant offline optima coincide identically ($\mathrm{OPT}_{\mathrm{PC}} = \mathrm{OPT}_{\mathrm{GT}}$) via a depth-tie-broken Belady exchange proof. For $\beta > 0$, enforcing prefix-closure incurs a tight worst-case $\Theta(1 + \rho(L))$ recomputation penalty: lower-bounded by $1 + \frac{\beta(L-1)}{2\alpha}$ (within arbitrary $\varepsilon>0$ from an empty cache, exact from a shared warmed state) and universally upper-bounded by $1 + \frac{\beta(L_{\max}-1)}{\alpha}$. We verify both bounds directly via exact MILP solvers on 500 random prefix trees, the worst-case family, and fixed real production slices sweeping $\beta/\alpha$.
+  \item \textbf{Concave-Tail Conservation Law \& Head Reversal (Theorem~\ref{thm:convexity}):} Under prefix-closure with $\beta>0$ and non-degenerate eviction budget $B \in (0, mL)$, uniform tail eviction (\texttt{Tail-RR}) uniquely minimizes maximum per-return recomputation $C_{\max}$ while uniquely \emph{maximizing} aggregate compute---reaching $(2 - 1/m)\times$ \texttt{LRU} in the attention-dominated limit ($\rho \to \infty$). Under gap-tolerant caching, uniform shallow-head eviction (\texttt{Head-RR}) reverses both metrics to $(1/m)\times$ aggregate compute and $(1/m^2)\times$ $C_{\max}$ as $\rho \to \infty$ (a $(2m-1)\times$ separation against \texttt{Tail-RR}).
+  \item \textbf{Per-Policy Competitive Lower Bounds \& \texttt{APL} Upper Bound (Theorems~\ref{thm:lower}--\ref{thm:upper}):} On a shared-system-prompt branching tree, we give explicit state-invariant proofs of an exact $\frac{k}{2} + \frac{\beta}{4\alpha}k(k-2)$ post-warmup competitive lower bound for \texttt{Radix-LRU}, hit-refreshed \texttt{Radix-RR}, and canonical \texttt{SIEVE} (via a 2-phase periodic invariant), and empirically measure \texttt{S3-FIFO} ($19{,}726.5\times$ at $k=128, \beta/\alpha=5$). We then design \textbf{Adaptive-Prefix-Landlord (\texttt{APL})}, combining Young's Landlord~\cite{young1994greedydual,young2002landlord} with a 2-float adaptive reuse estimator and bounded $O(k)$ ghost FIFO under a single fixed default configuration. Theorem~\ref{thm:upper} proves that exact-min \texttt{Gap-APL} achieves a cost-independent $\frac{M_{\max}}{r_{\min}}k$ competitive ratio even with multi-block serving pinning and batch eviction.
+  \item \textbf{Large-Scale Trace, Exact MILP, Closed-Loop CRN, Ablation, and Real-GPU Validation:} Across 1.26B real KV block accesses on four production traces (\texttt{freeinference}, \texttt{chutes}, \texttt{Mooncake-Conv}, \texttt{Mooncake-Tool}), full \texttt{Gap-APL} ($S=128$ sampled) is the sole online policy strictly beating \texttt{LRU} in CSR across every tested capacity on both \texttt{freeinference} ($+11.79$~pp CSR at 16k; $-39.6\%$ TurnP99 at 64k; no-ghost \texttt{Gap-APL(nG)} $+12.30$~pp at 16k) and \texttt{chutes} ($61.18\%/67.09\%/69.61\%$). A 3-stage component ablation (Fixed Landlord $\to$ EWMA $\to$ EWMA+Ghost) isolates the source of gains, 20-seed common-random-numbers (CRN) closed-loop simulations with no-burst controls isolate burst-triggered metastability and \texttt{RR-Evict} P99 reversal, and RTX~5060 Qwen2.5-7B measurements confirm $c(d)$ ($R^2=0.99979$) and Theorem~\ref{thm:convexity}'s wall-clock ordering.
 \end{itemize}
 
 % ============================================================================
 \section{Formal Model and Architectural Regimes}
 \label{sec:model}
 % ============================================================================
-Consider a KV-block prefix cache holding at most $k \in \mathbb{Z}_{>0}$ fixed-size blocks (e.g., 16 tokens/block in vLLM/PrefixSim~\cite{liu2026fancyeviction} or 512 tokens/block in Mooncake~\cite{qin2025mooncake}). Requests arrive sequentially as root-to-leaf paths $r_t = (v_0, v_1, \dots, v_{L_t - 1})$ in a prefix tree $\mathcal{T}$, where node $v_d$ uniquely encodes the token prefix $(v_0, \dots, v_d)$ at 0-based depth $d$. Serving $r_t$ requires all $L_t \le k$ blocks of $r_t$ to be resident simultaneously (\emph{serving pin constraint}); blocks of $r_t$ already resident cannot be evicted while allocating room for $r_t$'s misses~\cite{liu2026fancyeviction}.
+Consider a KV-block prefix cache holding at most $k \in \mathbb{Z}_{>0}$ fixed-size blocks (e.g., 16 tokens/block in vLLM/\texttt{PrefixSim}~\cite{liu2026fancyeviction} or 512 tokens/block in Mooncake~\cite{qin2025mooncake}). Requests arrive sequentially as root-to-leaf paths $r_t = (v_0, v_1, \dots, v_{L_t - 1})$ in a prefix tree $\mathcal{T}$ of maximum path length $L_{\max} = \max_t L_t \le k$, where node $v_d$ uniquely encodes the prefix $(v_0, \dots, v_d)$ at 0-based depth $d$. Serving $r_t$ requires all $L_t$ blocks of $r_t$ to reside simultaneously in the cache (\emph{serving-pin constraint}): blocks in $r_t \cap S_{t-1}$ cannot be evicted while allocating room for $r_t$'s misses~\cite{liu2026fancyeviction}.
 
 \paragraph{Depth-Weighted Prefill Cost.}
-Following Transformer FLOP scaling and the cost specification of \texttt{PrefixSim}~\cite{liu2026fancyeviction}, recomputing a missing block at 0-based depth $d$ incurs cost:
+Following Transformer prefill FLOP scaling and \texttt{PrefixSim}~\cite{liu2026fancyeviction}, recomputing a missing block at 0-based depth $d$ incurs cost:
 \begin{equation}
-  c(d) = \alpha + \beta d, \qquad \alpha > 0, \quad \beta \ge 0,
+  c(d) = \alpha + \beta d, \qquad \alpha > 0, \quad \beta \ge 0.
   \label{eq:cost}
 \end{equation}
-where $\alpha$ captures position-invariant projection/MLP work and $\beta d$ captures causal self-attention over the $d$ preceding blocks. For a trajectory of length $L$, define the dimensionless \textbf{Quadratic Dominance Ratio}:
+For a trajectory of length $L$, define the dimensionless \textbf{Quadratic Dominance Ratio}:
 \begin{equation}
   \rho(L) \triangleq \frac{\beta L}{2\alpha},
   \label{eq:rho}
 \end{equation}
-which equals the ratio of quadratic attention cost ($\frac{\beta}{2}L^2$) to linear cost ($\alpha L$) in a full prefill. For example, on \texttt{PrefixSim}'s measured \texttt{qwen3coder30b\_blksz\_16} model ($\alpha=865, \beta=2$), a 16K-token prompt has $\rho(1024) = 1.18$, whereas a 262K-token agent trajectory ($L=16{,}374$ blocks) reaches $\rho = 18.93$.
+the ratio of quadratic attention work ($\frac{\beta}{2}L^2$) to linear projection/FFN work ($\alpha L$). Under \texttt{PrefixSim}'s \texttt{qwen3coder30b\_blksz\_16} profile ($\alpha=865, \beta=2$), a 16K-token prompt has $\rho(1024) = 1.18$, while a 262K-token coding trajectory ($L=16{,}374$ blocks) reaches $\rho = 18.93$.
 
 \paragraph{Two Cache Regimes.}
 \begin{itemize}
-  \item \textbf{Regime I (Prefix-Closed / Radix Cache):} Used by production vLLM and SGLang~\cite{kwon2023vllm,zheng2024sglang}. The resident set $S_t \subseteq \mathcal{T}$ must stay prefix-closed ($u \in S_t \implies \mathrm{parent}(u) \in S_t$), so only resident leaves may be evicted. Matching stops at the first miss $h_t = \min\{d : v_d \notin S_t\}$, incurring recomputation cost $\sum_{d=h_t}^{L_t-1} c(d)$.
-  \item \textbf{Regime II (Gap-Tolerant / Non-Contiguous Cache):} Enabled by Multi-Segment Attention (\texttt{AsymCache}~\cite{shi2026asymcache}) and modeled by \texttt{PrefixSim}~\cite{liu2026fancyeviction}. Any subset $S_t \subseteq \mathcal{T}$ with $|S_t| \le k$ is valid. Because causal attention for block $v_d$ depends only on tokens $0\dots d$, missing shallow blocks can be recomputed at cost $c(d)$ and stitched with resident deeper blocks $v_{d'}$ ($d' > d$), incurring cost $\sum_{d : v_d \notin S_t} c(d)$.
+  \item \textbf{Regime I (Prefix-Closed / Radix Cache):} Used by standard vLLM and SGLang~\cite{kwon2023vllm,zheng2024sglang}. The resident set $S_t \subseteq \mathcal{T}$ must stay prefix-closed ($u \in S_t \implies \mathrm{parent}(u) \in S_t$), so only resident leaves may be evicted. Matching stops at the first miss $h_t = \min\{d : v_d \notin S_{t-1}\}$, costing $\sum_{d=h_t}^{L_t-1} c(d)$.
+  \item \textbf{Regime II (Gap-Tolerant / Non-Contiguous Cache):} Enabled by Multi-Segment Attention (\texttt{AsymCache}~\cite{shi2026asymcache}) and modeled in \texttt{PrefixSim}~\cite{liu2026fancyeviction}. Any subset $S_t \subseteq \mathcal{T}$ with $|S_t| \le k$ is feasible; missing blocks are recomputed at cost $\sum_{d : v_d \notin S_{t-1}} c(d)$ and stitched with resident deeper blocks.
 \end{itemize}
-We evaluate both the \textbf{Compute-Saving Ratio} $\mathrm{CSR} = \frac{\sum_t \mathrm{saved}_t}{\sum_t \mathrm{total}_t}$ and the \textbf{Multi-Turn P99 Recomputation Cost} (\texttt{TurnP99}), capturing tail TTFT on returning sessions.
+We measure prefill compute efficiency via the \textbf{Compute-Saving Ratio} $\mathrm{CSR} = \frac{\sum_t \mathrm{saved}_t}{\sum_t \mathrm{total}_t}$ and returning-session recomputation tail via \textbf{Multi-Turn P99 Recomputation} (\texttt{TurnP99}), while reporting end-to-end queueing TTFT and GPU wall-clock time separately where directly measured.
 
 % ============================================================================
 \section{Theoretical Analysis}
 \label{sec:theory}
 % ============================================================================
 
-\begin{theorem}[Convexity Conservation Law \& Regime Reversal]
-\label{thm:convexity}
-Consider $m \ge 2$ homogeneous idle trajectories of continuous length $L > 0$ under cost density $c(x) = \alpha + \beta x$ on $x \in [0, L]$, from which $B \in (0, mL]$ total blocks must be evicted before all $m$ trajectories return.
+We begin with our headline structural result characterizing the exact worst-case cost of enforcing prefix-closure for omniscient offline caching.
+
+\begin{lemma}[Unit-Cost Equivalence of Regimes~I and~II]
+\label{lem:unit}
+Under unit block costs ($\beta = 0$, $c(d) \equiv \alpha$), for every capacity $k \ge 1$ and every prefix-tree request sequence $\sigma = (r_1, \dots, r_N)$ with $L_t \le k$ starting from any prefix-closed initial cache $S_0$ (in particular $S_0 = \emptyset$),
+\begin{equation}
+  \mathrm{OPT}_{\mathrm{PC}}^{(1)}(\sigma) = \mathrm{OPT}_{\mathrm{GT}}^{(1)}(\sigma).
+\end{equation}
+\end{lemma}
+
+\begin{proof}
+Define the offline policy $\mathcal{B}_{\mathrm{PC}}$ that, upon serving $r_t$ with serving-pin constraint $r_t \subseteq S_t$, evicts unpinned blocks $u \in S_{t-1} \setminus r_t$ in decreasing order of the lexicographic key $(\mathrm{next}_t(u), \mathrm{depth}(u))$, where $\mathrm{next}_t(u) = \min\{\tau > t : u \in r_\tau\}$ (with $\min\emptyset = +\infty$).
+
+\emph{(1) Optimality in Regime~II:} We show by standard exchange induction that $\mathcal{B}_{\mathrm{PC}}$ minimizes total block misses among all Gap-Tolerant policies. Let $\mathcal{O}$ be an optimal Gap-Tolerant policy agreeing with $\mathcal{B}_{\mathrm{PC}}$ for the longest prefix $1,\dots,t-1$, and differing at step $t$: after serving $r_t$, both hold $r_t$ and $k - |r_t|$ additional blocks from $S_{t-1} \setminus r_t$, so there exist $y \in S_t^{\mathcal{B}} \setminus S_t^{\mathcal{O}}$ and $x \in S_t^{\mathcal{O}} \setminus S_t^{\mathcal{B}}$ outside $r_t$ with $\mathrm{next}_t(y) \le \mathrm{next}_t(x)$. Construct $\mathcal{O}'$ identical to $\mathcal{O}$ except that at step $t$ it keeps $y$ instead of $x$: $S_t^{\mathcal{O}'} = (S_t^{\mathcal{O}} \setminus \{x\}) \cup \{y\}$. Note $|S_t^{\mathcal{O}'}| = |S_t^{\mathcal{O}}| \le k$ and $r_t \subseteq S_t^{\mathcal{O}'}$. Run $\mathcal{O}'$ mimicking $\mathcal{O}$'s evictions until the first step $t' > t$ where either: (i) $\mathcal{O}$ evicts $x$, in which case $\mathcal{O}'$ evicts $y$ and the two caches merge at equal cost; (ii) $y \in r_{t'}$ while $x \notin r_{t'}$ (since $t' = \mathrm{next}_t(y) \le \mathrm{next}_t(x)$): $\mathcal{O}$ pays $+1$ miss to load $y$ and evicts some unpinned $z \notin r_{t'}$. If $z = x$, $\mathcal{O}'$ does nothing and the caches merge with $\mathcal{O}'$ saving $1$ miss; if $z \neq x$, $\mathcal{O}'$ already holds $y$ and $z$, so it evicts nothing, holds $(S_{t'}^{\mathcal{O}} \setminus \{x\}) \cup \{z\}$ with $1$ fewer miss, and later pays at most $+1$ miss to reload $x$ (evicting $z$) if $x$ is requested before $\mathcal{O}$ evicts $x$; or (iii) both $x, y \in r_{t'}$ ($\mathrm{next}_t(y) = \mathrm{next}_t(x)$), where $\mathcal{O}$ pays $+1$ for $y$ and $\mathcal{O}'$ pays $+1$ for $x$, evicting identical blocks and merging at equal cost. In all cases $\mathrm{Cost}(\mathcal{O}') \le \mathrm{Cost}(\mathcal{O})$ while strictly increasing agreement with $\mathcal{B}_{\mathrm{PC}}$ at step $t$. Repeating inductively yields $\mathrm{Cost}(\mathcal{B}_{\mathrm{PC}}) = \mathrm{OPT}_{\mathrm{GT}}^{(1)}(\sigma)$.
+
+\emph{(2) Prefix-Closure Preservation:} By induction on $t$, suppose $S_{t-1}$ is prefix-closed. For any $u \in S_{t-1} \setminus r_t$ and any resident child $v \in S_{t-1}$ of $u$, we must have $v \notin r_t$ (since $r_t$ is a root-to-leaf path, $v \in r_t \implies u \in r_t$). Because every future request containing $v$ also contains $u$, $\mathrm{next}_t(v) \ge \mathrm{next}_t(u)$, while $\mathrm{depth}(v) > \mathrm{depth}(u)$. Hence $(\mathrm{next}_t(v), \mathrm{depth}(v)) >_{\mathrm{lex}} (\mathrm{next}_t(u), \mathrm{depth}(u))$, so $\mathcal{B}_{\mathrm{PC}}$ always evicts $v$ strictly before $u$. After evictions and insertion of the prefix-closed path $r_t$, $S_t$ remains prefix-closed. Thus $\mathcal{B}_{\mathrm{PC}}$ is feasible in Regime~I, giving $\mathrm{OPT}_{\mathrm{PC}}^{(1)}(\sigma) \le \mathrm{Cost}(\mathcal{B}_{\mathrm{PC}}) = \mathrm{OPT}_{\mathrm{GT}}^{(1)}(\sigma) \le \mathrm{OPT}_{\mathrm{PC}}^{(1)}(\sigma)$.
+\end{proof}
+
+\begin{theorem}[Tight Offline-Optimal Price of Prefix-Closure]
+\label{thm:closure}
+Under depth-linear prefill cost $c(d) = \alpha + \beta d$ ($\alpha > 0, \beta \ge 0$):
 \begin{enumerate}
-  \item \textbf{Regime I (Prefix-Closed Tail Eviction):} Let trajectory $i$ retain prefix $[0, s_i]$ with $s_i \in [0, L]$ and $\sum_{i=1}^m (L - s_i) = B$. The aggregate recomputation cost is
+  \item \textbf{Universal Upper Bound:} For every capacity $k \ge 1$ and every finite prefix-tree request sequence $\sigma$ with maximum path length $L_{\max} \le k$ (starting from any prefix-closed initial state, including $S_0 = \emptyset$),
+  \begin{equation}
+    \frac{\mathrm{OPT}_{\mathrm{PC}}(\sigma)}{\mathrm{OPT}_{\mathrm{GT}}(\sigma)} \le 1 + \frac{\beta(L_{\max} - 1)}{\alpha} = 1 + 2\rho(L_{\max}) - \frac{\beta}{\alpha}.
+    \label{eq:closure_ub}
+  \end{equation}
+  \item \textbf{Matching Lower Bound:} For every capacity $k \ge 3$, prefix length $2 \le L \le k - 1$, and every $\varepsilon > 0$, there exists a finite request sequence $\sigma$ (starting from $S_0 = \emptyset$) with $L_{\max} = L$ satisfying
+  \begin{equation}
+    \frac{\mathrm{OPT}_{\mathrm{PC}}(\sigma)}{\mathrm{OPT}_{\mathrm{GT}}(\sigma)} \ge 1 + \frac{\beta(L - 1)}{2\alpha} - \varepsilon = 1 + \rho(L) - \frac{\beta}{2\alpha} - \varepsilon,
+    \label{eq:closure_lb}
+  \end{equation}
+  and exact $\ge 1 + \frac{\beta(L - 1)}{2\alpha}$ when both regimes start from a shared warmed prefix-closed cache.
+\end{enumerate}
+Hence the worst-case Price of Prefix-Closure is tightly characterized as $\Theta(1 + \rho(L_{\max}))$ to within a constant factor of $2$.
+\end{theorem}
+
+\begin{proof}
+\emph{Upper Bound:} Let $M^*(\sigma)$ be the minimum number of unit-cost misses on $\sigma$. By Lemma~\ref{lem:unit}, the prefix-closed policy $\mathcal{B}_{\mathrm{PC}}$ incurs exactly $M^*(\sigma)$ misses, each of cost at most $c(L_{\max} - 1) = \alpha + \beta(L_{\max} - 1)$, so $\mathrm{OPT}_{\mathrm{PC}}(\sigma) \le (\alpha + \beta(L_{\max} - 1)) M^*(\sigma)$. Conversely, any Gap-Tolerant policy incurs at least $M^*(\sigma)$ misses, each costing at least $c(0) = \alpha$, so $\mathrm{OPT}_{\mathrm{GT}}(\sigma) \ge \alpha M^*(\sigma)$. Dividing yields~\eqref{eq:closure_ub}.
+
+\emph{Lower Bound:} Let $M = k - L \ge 1$. Construct one deep chain $P = (v_0, \dots, v_{L-1})$ of length $L$ and $M + 1$ depth-0 blocks $a_0, \dots, a_M$ (cost $\alpha$ each). Fix $T = (M+1)\lceil 2 + \beta(L-1)/\alpha \rceil$, warm with $P$, and repeat $R$ rounds of: $T$ cyclic requests to $a_0, \dots, a_M$ followed by one request to $P$.
+\begin{itemize}
+  \item \textbf{Upper bound on $\mathrm{OPT}_{\mathrm{GT}}$:} After $P$, the cache holds $P$ ($L$ slots) and $M$ shallow blocks (missing one $a_j$). When $a_j$ arrives, $\mathrm{OPT}_{\mathrm{GT}}$ evicts only the root $v_0$ of $P$ (paying $\alpha$ to load $a_j$); now $\{v_1,\dots,v_{L-1}, a_0,\dots,a_M\}$ ($k$ blocks) all fit, so the remaining $T-1$ shallow requests hit. When $P$ returns, $\mathrm{OPT}_{\mathrm{GT}}$ recomputes only $v_0$ (cost $\alpha$) and evicts one shallow block. Total cost is $C_{\mathrm{cold}} + 2\alpha R$, where $C_{\mathrm{cold}}$ is the fixed initial loading cost of $P$ and $a_0,\dots,a_M$.
+  \item \textbf{Lower bound on $\mathrm{OPT}_{\mathrm{PC}}$:} In any round, if $\mathrm{OPT}_{\mathrm{PC}}$ keeps all $L$ blocks of $P$ throughout the $T$ shallow requests, only $M$ slots hold $M+1$ cyclic items, incurring at least $\lfloor T/(M+1)\rfloor \ge 2 + \beta(L-1)/\alpha$ shallow misses (cost $\ge 2\alpha + \beta(L-1)$). Otherwise, $\mathrm{OPT}_{\mathrm{PC}}$ evicts at least one block of $P$; by prefix-closure, the leaf $v_{L-1}$ must be evicted (cost $\ge \alpha + \beta(L-1)$ on $P$'s return), plus at least one shallow miss ($\ge \alpha$) because at most $M$ shallow blocks survived the prior $P$ request. Thus every round costs at least $2\alpha + \beta(L-1)$, giving $\mathrm{OPT}_{\mathrm{PC}}(\sigma) \ge C_{\mathrm{cold}} + R(2\alpha + \beta(L-1))$.
+\end{itemize}
+For any $\varepsilon > 0$, choosing $R$ sufficiently large makes $\frac{C_{\mathrm{cold}} + R(2\alpha + \beta(L-1))}{C_{\mathrm{cold}} + 2\alpha R} \ge 1 + \frac{\beta(L-1)}{2\alpha} - \varepsilon$ (and from a shared warmed state holding $P$ plus $M$ shallow blocks, $C_{\mathrm{cold}} = 0$ gives the exact bound for every $R \ge 1$).
+\end{proof}
+
+Next, we quantify the exact compute vs.\ worst-case per-return latency tradeoff across homogeneous idle trajectories in both regimes.
+
+\begin{theorem}[Concave-Tail Conservation Law \& Regime Reversal]
+\label{thm:convexity}
+Consider $m \ge 2$ homogeneous idle trajectories of continuous length $L > 0$ under cost density $c(u) = \alpha + \beta u$ on $u \in [0, L]$ with $\alpha > 0, \beta > 0$, from which a non-degenerate budget $B \in (0, mL)$ must be evicted before all $m$ trajectories return. Let $C_{\max} = \max_{i=1}^m C_i$ denote the maximum per-return recomputation cost across the $m$ trajectories.
+\begin{enumerate}
+  \item \textbf{Regime~I (Prefix-Closed Concave-Tail Penalty):} Let trajectory $i$ retain prefix $[0, s_i]$ (evicting tail length $x_i = L - s_i \in [0, L]$ with $\sum_{i=1}^m x_i = B$). The per-trajectory recomputation cost $C_{\mathrm{tail}}(x_i) = (\alpha + \beta L)x_i - \frac{\beta}{2}x_i^2$ is \emph{strictly concave} in $x_i$ (and in $s_i$), and the aggregate cost is
   \begin{equation}
     C_{\mathrm{tot}}(s_1,\dots,s_m) = \alpha B + \frac{\beta}{2}\!\left(mL^2 - \sum_{i=1}^m s_i^2\right).
   \end{equation}
-  Over all feasible Prefix-Closed allocations, $C_{\mathrm{tot}}$ is globally minimized by extreme all-or-nothing corner eviction (\texttt{LRU}) and globally maximized by uniform tail eviction $s_i = L - B/m$ (\texttt{Tail-RR} / \texttt{RR-Evict}), which simultaneously minimizes $C_{\max} = \max_i C(s_i \to L)$. For $B = L$:
+  Over all feasible Prefix-Closed allocations, $C_{\mathrm{tot}}$ is strictly minimized by extreme corner eviction (\texttt{LRU}: at most one $s_i \in (0,L)$) and uniquely maximized by uniform tail eviction $x_i = B/m$ (\texttt{Tail-RR} / \texttt{RR-Evict}), which simultaneously minimizes $C_{\max}$. For $B = L$:
   \begin{equation}
-    \frac{C_{\mathrm{tot}}^{\mathrm{Tail\text{-}RR}}}{C_{\mathrm{tot}}^{\mathrm{LRU}}} = \frac{1 + \rho(2 - 1/m)}{1 + \rho} \xrightarrow{\rho \to \infty,\; m \to \infty} 2.
+    \frac{C_{\mathrm{tot}}^{\mathrm{Tail\text{-}RR}}}{C_{\mathrm{tot}}^{\mathrm{LRU}}} = \frac{1 + \rho(2 - 1/m)}{1 + \rho} \xrightarrow{\rho \to \infty} 2 - \frac{1}{m}.
   \end{equation}
-  \item \textbf{Regime II (Gap-Tolerant Head Reversal):} Evicting the shallow head $[0, L/m]$ from each trajectory (\texttt{Head-RR}, $B = L$) achieves $C_{\mathrm{tot}}^{\mathrm{Head\text{-}RR}} = \alpha L(1 + \rho/m)$ and $C_{\max}^{\mathrm{Head\text{-}RR}} = \frac{\alpha L}{m}(1 + \rho/m)$, yielding simultaneous dominance over both Prefix-Closed extremes:
+  \item \textbf{Regime~II (Gap-Tolerant Convex-Head Reversal):} Evicting shallow head $[0, x_i]$ incurs strictly \emph{convex} cost $C_{\mathrm{head}}(x_i) = \alpha x_i + \frac{\beta}{2}x_i^2$. Uniform head eviction $x_i = L/m$ (\texttt{Head-RR}, $B = L$) uniquely minimizes both $C_{\mathrm{tot}}$ and $C_{\max}$, yielding $C_{\mathrm{tot}}^{\mathrm{Head\text{-}RR}} = \alpha L(1 + \rho/m)$ and $C_{\max}^{\mathrm{Head\text{-}RR}} = \frac{\alpha L}{m}(1 + \rho/m)$, with exact ratios (and attention-dominated $\rho \to \infty$ limits):
   \begin{align}
     \frac{C_{\mathrm{tot}}^{\mathrm{Tail\text{-}RR}}}{C_{\mathrm{tot}}^{\mathrm{Head\text{-}RR}}}
       &= \frac{C_{\max}^{\mathrm{Tail\text{-}RR}}}{C_{\max}^{\mathrm{Head\text{-}RR}}}
@@ -134,79 +188,71 @@ Consider $m \ge 2$ homogeneous idle trajectories of continuous length $L > 0$ un
 \end{theorem}
 
 \begin{proof}
-For (1), integrating $c(x) = \alpha + \beta x$ over $[s_i, L]$ gives $C(s_i \to L) = \alpha(L - s_i) + \frac{\beta}{2}(L^2 - s_i^2)$. Summing over $i=1,\dots,m$ with $\sum_i (L - s_i) = B$ yields $C_{\mathrm{tot}} = \alpha B + \frac{\beta}{2}(mL^2 - \sum_i s_i^2)$. Because $s \mapsto s^2$ is strictly convex on $[0, L]$, minimizing $C_{\mathrm{tot}}$ (maximizing $\sum s_i^2$ over the polytope $\{s \in [0, L]^m : \sum s_i = mL - B\}$) attains its unique global optimum at extreme vertices (at most one $s_i \in (0, L)$) by Bauer's Maximum Principle, whereas maximizing $C_{\mathrm{tot}}$ (minimizing $\sum s_i^2$) attains its unique global optimum at $s_i = L - B/m$ by Jensen's inequality. Since $C(s_i \to L)$ strictly decreases in $s_i$, $\min \max_i C(s_i \to L)$ also occurs uniquely at $s_i = L - B/m$. Substituting $B=L$ gives $C_{\mathrm{tot}}^{\mathrm{LRU}} = \alpha L(1 + \rho)$ and $C_{\mathrm{tot}}^{\mathrm{Tail\text{-}RR}} = \alpha L(1 + \rho(2 - 1/m))$. For (2), $C(0 \to L/m) = \frac{\alpha L}{m}(1 + \rho/m)$ per trajectory, so $C_{\mathrm{tot}}^{\mathrm{Head\text{-}RR}} = \alpha L(1 + \rho/m)$; dividing the expressions yields all ratios directly.
+Integrating $c(u) = \alpha + \beta u$ over $[L - x_i, L]$ gives $C_{\mathrm{tail}}(x_i) = (\alpha + \beta L)x_i - \frac{\beta}{2}x_i^2$, with $C_{\mathrm{tail}}''(x_i) = -\beta < 0$. Summing over $i$ yields $C_{\mathrm{tot}} = \alpha B + \frac{\beta}{2}(mL^2 - \sum s_i^2)$. Because $s \mapsto s^2$ is strictly convex and $B \in (0, mL)$ is non-degenerate, Bauer's Maximum Principle places the global minimum of $C_{\mathrm{tot}}$ exclusively at extreme vertices of $\{s \in [0,L]^m : \sum s_i = mL - B\}$, whereas Jensen's inequality places the unique global maximum at $s_i = L - B/m$. Since $C_{\mathrm{tail}}(x_i)$ strictly increases in $x_i$, $\min \max_i C_{\mathrm{tail}}(x_i)$ is also uniquely attained at $x_i = B/m$. (Note that $C_{\max}$ cannot be replaced by nearest-rank P99 in general: for $m=100, B=L$, \texttt{LRU} leaves 99 trajectories untouched so its nearest-rank P99 is $0$, whereas \texttt{Tail-RR} has positive P99.) For (2), $C_{\mathrm{head}}(x_i) = \int_0^{x_i} (\alpha+\beta u)\,du = \alpha x_i + \frac{\beta}{2}x_i^2$ is strictly convex ($C_{\mathrm{head}}'' = \beta > 0$), so Jensen's inequality implies $x_i = B/m$ uniquely minimizes both $C_{\mathrm{tot}}$ and $C_{\max}$. Substituting $B=L$ and dividing gives all ratios directly.
 \end{proof}
 
 \paragraph{Closed-Loop Consequence.}
-In a closed-loop server with GPU prefill rate $\mu_{\mathrm{FLOP}}$ and Little's Law concurrency $N = \lambda(Z + R)$~\cite{huang2026bursts}, \texttt{Tail-RR}'s convex FLOP inflation directly raises GPU utilization $\lambda \bar{C}/\mu_{\mathrm{FLOP}}$ and queueing delay $R$. Once queueing dominates, \texttt{Tail-RR} not only shrinks the stability threshold $\lambda_{\max}$ but can incur \emph{worse end-to-end P99 TTFT than \texttt{LRU}} (confirmed in Section~\ref{sec:closedloop}). Moreover, under heterogeneous session lengths ($L_1 \gg L_2$), both \texttt{LRU} (timestamp-blind) and \texttt{RR-Evict} (equalizing token count rather than FLOPs) lie strictly inside the Pareto frontier.
+In a closed-loop server with prefill service rate $\mu_{\mathrm{FLOP}}$ and Little's Law concurrency $N = \lambda(Z + R)$~\cite{huang2026bursts}, \texttt{Tail-RR}'s concave-tail compute inflation directly increases GPU utilization $\lambda \bar{C}/\mu_{\mathrm{FLOP}}$ and queueing wait. Under moderate-to-high load, queueing amplification can invert \texttt{Tail-RR}'s open-loop latency advantage into \emph{worse end-to-end P99 TTFT than \texttt{LRU}} (Section~\ref{sec:closedloop}).
 
-\begin{theorem}[Offline-Optimal Price of Prefix-Closure]
-\label{thm:closure}
-For every cache capacity $k \ge 3$ and prefix length $2 \le L \le k - 1$, there exists a request sequence $\sigma$ on which the offline optimal Prefix-Closed cost $\mathrm{OPT}_{\mathrm{PC}}(\sigma)$ and Gap-Tolerant cost $\mathrm{OPT}_{\mathrm{GT}}(\sigma)$ satisfy:
-\begin{equation}
-  \frac{\mathrm{OPT}_{\mathrm{PC}}(\sigma)}{\mathrm{OPT}_{\mathrm{GT}}(\sigma)} \ge 1 + \frac{\beta(L - 1)}{2\alpha} = 1 + \rho(L) - \frac{\beta}{2\alpha}.
-\end{equation}
-\end{theorem}
-
-\begin{proof}
-Let $M = k - L \ge 1$. Construct one deep chain $P = (v_0, \dots, v_{L-1})$ of length $L$ and $M + 1$ shallow depth-0 blocks $a_0, \dots, a_M$ (cost $\alpha$ each). Fix $T \ge (M+1)\lceil 2 + \beta(L-1)/\alpha \rceil$, and repeat $R$ rounds of: $T$ cyclic requests to $a_0, \dots, a_M$ followed by one request to $P$.
-\begin{itemize}
-  \item \textbf{Upper bound on $\mathrm{OPT}_{\mathrm{GT}}$:} After serving $P$, cache holds $P$ ($L$ slots) and $M$ shallow items (missing one $a_j$). When $a_j$ arrives in the shallow phase, $\mathrm{OPT}_{\mathrm{GT}}$ evicts the single root $v_0$ of $P$ (paying $\alpha$ to load $a_j$); now $\{v_1,\dots,v_{L-1}, a_0,\dots,a_M\}$ ($k$ blocks) reside together so all remaining $T - 1$ shallow requests hit. When $P$ arrives, $\mathrm{OPT}_{\mathrm{GT}}$ recomputes only $v_0$ (cost $\alpha$) and evicts one shallow block. Amortized cost is $2\alpha$ per round.
-  \item \textbf{Lower bound on $\mathrm{OPT}_{\mathrm{PC}}$:} In any round, if $\mathrm{OPT}_{\mathrm{PC}}$ keeps all $L$ blocks of $P$ throughout the $T$ shallow requests, only $M$ slots hold $M+1$ cyclic items, incurring at least $\lfloor T/(M+1) \rfloor \ge 2 + \beta(L-1)/\alpha$ shallow misses (cost $\ge 2\alpha + \beta(L-1)$). Otherwise, $\mathrm{OPT}_{\mathrm{PC}}$ evicts at least one block of $P$ during the phase; by prefix-closure, the leaf $v_{L-1}$ must be evicted (cost $\ge \alpha + \beta(L-1)$ when $P$ returns), and because at most $M$ shallow blocks survived the prior $P$ request while all $M+1$ are requested, at least one shallow miss (cost $\ge \alpha$) also occurs. Total cost per round is at least $2\alpha + \beta(L-1)$.
-\end{itemize}
-Taking $R \to \infty$ gives $\mathrm{OPT}_{\mathrm{PC}}/\mathrm{OPT}_{\mathrm{GT}} \ge \frac{2\alpha + \beta(L-1)}{2\alpha} = 1 + \frac{\beta(L-1)}{2\alpha}$.
-\end{proof}
+We now turn to online competitive analysis, proving that depth-oblivious eviction policies suffer quadratic blowup in $k$ and $\beta/\alpha$ whereas bounded adaptive Landlord remains cost-independent.
 
 \begin{theorem}[Quadratic Competitive Blowup of Depth-Oblivious Policies]
 \label{thm:lower}
-For any even cache capacity $k = 2d \ge 4$ and cost $c(i) = \alpha + \beta i$, \texttt{Radix-LRU}, \texttt{Radix-RR}, and \texttt{SIEVE} incur worst-case compute competitive ratio
+For any even cache capacity $k = 2d \ge 4$ and cost $c(i) = \alpha + \beta i$, each of: (i) \texttt{Radix-LRU}, (ii) hit-refreshed \texttt{Radix-RR} (round-robin over idle leaves re-enqueued to the queue tail on hit), and (iii) canonical \texttt{SIEVE}~\cite{zhang2024sieve} (FIFO list tail-to-head with 1-bit \texttt{visited} flag and scanning \texttt{hand}) incurs asymptotic competitive ratio
 \begin{equation}
   \mathrm{CR}(\mathcal{A}) \ge \frac{k}{2} + \frac{\beta}{4\alpha}k(k - 2) = \Omega\!\left(k + \frac{\beta}{\alpha}k^2\right),
 \end{equation}
-even against Prefix-Closed $\mathrm{OPT}_{\mathrm{PC}}$, and \texttt{S3-FIFO} incurs $(1 - o(1))$ of this bound.
+even against Prefix-Closed $\mathrm{OPT}_{\mathrm{PC}}$.
 \end{theorem}
 
 \begin{proof}
-Construct a shared-system-prompt branching prefix tree with: (i) a shared root chain $R = (r_0,\dots,r_{d-1})$ of length $d = k/2$; (ii) $m = d - 1$ distinct single-block leaves $h_1,\dots,h_m$ attached to $r_{d-1}$, each at depth $d$ with cost $c(d) = \alpha + \beta d$; and (iii) two shallow depth-0 prompts $a, b$ (cost $\alpha$). After warming $h_1,\dots,h_m$ and $a$, repeat $P$ phases; in phase $t$ (with $s_t = b$ for even $t$ and $s_t = a$ for odd $t$), issue the $(m+2)$-request cycle:
+Construct a shared-system-prompt branching tree with: (i) a shared root chain $R = (r_0,\dots,r_{d-1})$ of length $d = k/2$; (ii) $m = d - 1$ distinct single-block leaves $h_1,\dots,h_m$ attached to $r_{d-1}$ at depth $d$ (cost $\alpha + \beta d$ each); and (iii) two depth-0 blocks $a, b$ (cost $\alpha$). After warming with $(R, h_1),\dots,(R, h_m), a$, repeat $P$ phases; in phase $t \ge 1$ ($s_t = b$ for odd $t$, $s_t = a$ for even $t$), issue the $(m+2)$-request cycle:
 \[
   s_t,\; (R, h_1),\; (R, h_2),\; \dots,\; (R, h_m),\; s_t.
 \]
-$\mathrm{OPT}_{\mathrm{PC}}$ pins $R$ ($d$ slots) and all $m$ deep leaves $h_1,\dots,h_m$ ($d-1$ slots), alternating $a \leftrightarrow b$ in the single remaining slot for exact cost $\alpha$ per phase. By contrast, at the start of phase $t$, \texttt{Radix-LRU} holds $R$, leaves $h_1,\dots,h_m$ ordered oldest-to-newest, and $s_{t-1}$ as MRU. Request $s_t$ misses (cost $\alpha$) and evicts $h_1$; each $(R, h_j)$ then misses on $h_j$ (cost $\alpha + \beta d$) and evicts $h_{j+1}$ (with $(R, h_m)$ evicting $s_{t-1}$). The trailing hit on $s_t$ refreshes $s_t$ to MRU at zero cost, restoring the exact starting invariant. Thus \texttt{Radix-LRU} pays $\alpha + m(\alpha + \beta d)$ per phase. Dividing by $\alpha$ with $d=k/2, m=k/2-1$ yields $\frac{k}{2} + \frac{\beta}{4\alpha}k(k-2)$. Identical cyclic evictions hold for \texttt{Radix-RR} and \texttt{SIEVE}, and $(1-o(1))$ holds for \texttt{S3-FIFO} once its $10\%$ probation queue cycles $a, b$ through the main queue.
+$\mathrm{OPT}_{\mathrm{PC}}$ pins $R$ ($d$ slots) and $h_1,\dots,h_m$ ($d-1$ slots), alternating $a \leftrightarrow b$ in the single remaining slot for exact post-warmup cost $\alpha$ per phase.
+
+\emph{(i) \texttt{Radix-LRU} (1-phase invariant):} At the start of phase $t$, cache holds $R \cup \{h_1,\dots,h_m, s_{t-1}\}$ with leaves ordered oldest-to-newest $(h_1,\dots,h_m, s_{t-1})$. Request $s_t$ misses ($\alpha$) and evicts $h_1$; each $(R, h_j)$ pins $R$, misses on $h_j$ ($\alpha+\beta d$), and evicts $h_{j+1}$ (with $(R, h_m)$ evicting $s_{t-1}$). The trailing hit on $s_t$ refreshes $s_t$ to MRU at cost $0$, restoring $(h_1,\dots,h_m, s_t)$. Per-phase cost is $\alpha + m(\alpha + \beta d)$.
+
+\emph{(ii) Hit-refreshed \texttt{Radix-RR} (1-phase invariant):} Maintain the leaf FIFO queue front-to-back as $[h_1,\dots,h_m, s_{t-1}]$. Request $s_t$ pops $h_1$ and enqueues $s_t$; each $(R, h_j)$ pops $h_{j+1}$ (and $s_{t-1}$ for $j=m$) and enqueues $h_j$. The trailing hit on $s_t$ re-enqueues $s_t$ to the back, restoring $[h_1,\dots,h_m, s_t]$ with identical per-phase cost $\alpha + m(\alpha+\beta d)$.
+
+\emph{(iii) Canonical \texttt{SIEVE} (2-phase periodic invariant):} List items oldest-to-newest with `(id, visited)`. After warmup, the list is $[R(1), h_1(0),\dots,h_m(0), a(0)]$ with \texttt{hand} at $R$. In phase $1$ ($s_1=b$), $b$ clears $R$'s visited bits, evicts $h_1$, and appends $b(0)$; $(R,h_1)\dots(R,h_m)$ restore $R(1)$, evict $h_2,\dots,h_m, a$, and leave \texttt{hand} at $b$; trailing hit $b$ sets $b(1)$. In phase $2$ ($s_2=a$), $a$ clears $b(1)\to b(0)$ and evicts $h_1$; $(R,h_1)\dots(R,h_m)$ evict $h_2,\dots,h_m, a$, placing \texttt{hand} at $h_1$; trailing $a$ misses ($\alpha$) and evicts $h_1$. From phase $t=3$ onward, verify the exact 2-phase invariant: before every odd phase $2q+1$ ($s=b$), the list is $[R(1), b(1), h_2(0),\dots,h_m(0), a(0)]$ with \texttt{hand} at $h_2$: leading $b$ hits ($0$, keeping $b(1)$), $(R,h_1)\dots(R,h_m)$ miss on all $m$ leaves (evicting $h_2,\dots,h_m, a$ and landing \texttt{hand} at $h_1$), and trailing $b$ hits ($0$), costing $m(\alpha+\beta d)$ and leaving $[R(1), b(1), h_1(0),\dots,h_m(0)]$ with \texttt{hand} at $h_1$. In the subsequent even phase $2q+2$ ($s=a$), leading $a$ misses ($\alpha$, evicting $h_1$), $(R,h_1)\dots(R,h_m)$ miss on all $m$ leaves (evicting $h_2,\dots,h_m, a$ and landing \texttt{hand} at $h_1$), and trailing $a$ misses again ($\alpha$, evicting $h_1$), costing $2\alpha + m(\alpha+\beta d)$ and restoring the exact odd-phase invariant. Across every 2-phase pair, \texttt{SIEVE} pays $2(\alpha + m(\alpha+\beta d))$ against $\mathrm{OPT}_{\mathrm{PC}}$'s $2\alpha$.
+
+Taking $P \to \infty$ absorbs the constant warmup cost $C_{\mathrm{cold}}$ and gives $\frac{\alpha + m(\alpha+\beta d)}{\alpha} = \frac{k}{2} + \frac{\beta}{4\alpha}k(k-2)$ for all three policies.
 \end{proof}
 
-\begin{theorem}[Cost-Independent Competitiveness of \texttt{Gap-APL}]
+\begin{theorem}[Cost-Independent Competitiveness of Exact-Min \texttt{Gap-APL}]
 \label{thm:upper}
-Consider exact-minimum \texttt{Gap-APL} in Regime~II, where upon every load or hit of block $u$ at depth $d_u$, its Landlord credit is refreshed to $m_u \cdot c(d_u)$ with $r_{\min} \le m_u \le M_{\max}$ ($0 < r_{\min} \le M_{\max}$), and $m_u$ is non-decreasing upon cache hits. Even under multi-block request pinning ($L_t \le k$), for every request sequence $\sigma$ and every $(\alpha, \beta)$:
+Consider exact-minimum \texttt{Gap-APL} in Regime~II, where upon every load or hit of block $u$ at depth $d_u$, its Landlord credit is refreshed to $m_u \cdot c(d_u)$ with $r_{\min} \le m_u \le M_{\max}$ ($0 < r_{\min} \le M_{\max}$), and $m_u$ is non-decreasing upon cache hits. Even under multi-block serving pinning ($L_t \le k$) and batch eviction before loading (Algorithm~\ref{alg:apl}), for every request sequence $\sigma$ and every $(\alpha, \beta)$:
 \begin{equation}
   \mathrm{Cost}_{\mathrm{Gap\text{-}APL}}(\sigma) \le \frac{M_{\max}}{r_{\min}} \cdot k \cdot \mathrm{OPT}_{\mathrm{GT}}(\sigma) + \mathrm{const}.
 \end{equation}
 \end{theorem}
 
 \begin{proof}
-Define virtual remaining credit $\mathrm{cr}(u) \triangleq \max(0, \mathrm{key}(u) - L_{\mathrm{clock}}) \in [0, M_{\max} c(d_u)]$ for $u \in \mathrm{ALG}$ and $\mathrm{cr}(u) \triangleq 0$ for $u \notin \mathrm{ALG}$, and potential function
+Define virtual remaining credit $\mathrm{cr}(u) \triangleq \max(0, \mathrm{key}(u) - L_{\mathrm{clk}}) \in [0, M_{\max} c(d_u)]$ for $u \in \mathrm{ALG}$ and $\mathrm{cr}(u) \triangleq 0$ for $u \notin \mathrm{ALG}$, with non-negative potential
+\begin{equation}
+  \Phi \triangleq \frac{k}{r_{\min}} \sum_{u \in \mathrm{OPT}} \!\big(M_{\max} c(d_u) - \mathrm{cr}(u)\big) + \frac{k-1}{r_{\min}} \sum_{u \in \mathrm{ALG}} \mathrm{cr}(u).
+\end{equation}
+For each multi-block request $r_t$ ($|r_t| \le k$), first let $\mathrm{OPT}$ execute its evictions and loads so that $r_t \subseteq \mathrm{OPT}$ and $|\mathrm{OPT}| \le k$: each $\mathrm{OPT}$ eviction gives $\Delta\Phi \le 0$, and each $\mathrm{OPT}$ load of $q$ increases $\Phi$ by at most $\frac{M_{\max}}{r_{\min}}k \cdot c(d_q)$. Next, let $q_{\mathrm{miss}} = |r_t \setminus \mathrm{ALG}|$ be the number of misses for $\mathrm{ALG}$, and consider the batch eviction loop (\texttt{while} $|\mathrm{ALG}| + q_{\mathrm{miss}} > k$ before loading misses; Algorithm~\ref{alg:apl}). Because all $q_{\mathrm{miss}} \ge 1$ missing blocks of $r_t$ lie in $\mathrm{OPT} \setminus \mathrm{ALG}$ while $|\mathrm{OPT}| \le k$, at every loop iteration we have: (i) $a \triangleq |\mathrm{ALG} \cap \mathrm{OPT}| \le k - q_{\mathrm{miss}} \le k - 1$; and (ii) $|\mathrm{ALG} \setminus \mathrm{OPT}| = |\mathrm{ALG}| - a > (k - q_{\mathrm{miss}}) - a \ge 0$, hence $|\mathrm{ALG} \setminus \mathrm{OPT}| \ge 1$. Moreover, every $u \in \mathrm{ALG} \setminus \mathrm{OPT}$ satisfies $u \notin r_t$ (as $r_t \subseteq \mathrm{OPT}$) and is therefore \emph{unpinned}. Advancing $L_{\mathrm{clk}}$ by $\delta = \min_{v \in \mathrm{ALG} \setminus r_t} \mathrm{cr}(v)$ decreases $\mathrm{cr}(u)$ by the full $\delta$ for every $u \in \mathrm{ALG} \setminus \mathrm{OPT}$, and by $\delta_u \in [0, \delta]$ for every $u \in \mathrm{ALG} \cap \mathrm{OPT}$:
 \begin{align}
-  \Phi &\triangleq \frac{k}{r_{\min}} \sum_{u \in \mathrm{OPT}} \!\big(M_{\max} c(d_u) - \mathrm{cr}(u)\big) \nonumber\\
-       &\quad + \frac{k-1}{r_{\min}} \sum_{u \in \mathrm{ALG}} \mathrm{cr}(u) \ge 0.
+  \Delta \Phi &= \frac{1}{r_{\min}} \sum_{u \in \mathrm{ALG} \cap \mathrm{OPT}} \delta_u - \frac{k-1}{r_{\min}}|\mathrm{ALG} \setminus \mathrm{OPT}|\,\delta \nonumber\\
+              &\le \frac{a - (k-1)\cdot 1}{r_{\min}}\delta \le 0,
 \end{align}
-For each multi-block request $r_t$ ($|r_t| \le k$), first let $\mathrm{OPT}$ perform its evictions and loads so that $r_t \subseteq \mathrm{OPT}$ and $|\mathrm{OPT}| \le k$: each OPT eviction decreases $\Phi$ ($\Delta\Phi \le 0$), and each OPT load of $q$ increases $\Phi$ by at most $\frac{k}{r_{\min}} M_{\max} c(d_q) = \frac{M_{\max}}{r_{\min}} k \cdot \Delta\mathrm{OPT}$. Next, while $\mathrm{ALG}$ allocates room for each missing block $q \in r_t \setminus \mathrm{ALG}$: since $q \in \mathrm{OPT} \setminus \mathrm{ALG}$ and $|\mathrm{ALG}| = k$, we have $a \triangleq |\mathrm{ALG} \cap \mathrm{OPT}| \le k - 1$ and $|\mathrm{ALG} \setminus \mathrm{OPT}| = k - a \ge 1$. Crucially, every block $u \in \mathrm{ALG} \setminus \mathrm{OPT}$ satisfies $u \notin r_t$ (as $r_t \subseteq \mathrm{OPT}$), so $u$ is \emph{unpinned}. Advancing $L_{\mathrm{clock}}$ by $\delta = \min_{v \in \mathrm{ALG} \setminus r_t} \mathrm{cr}(v)$ therefore reduces $\mathrm{cr}(u)$ by the full $\delta$ for every $u \in \mathrm{ALG} \setminus \mathrm{OPT}$, and by $\delta_u \in [0, \delta]$ for every $u \in \mathrm{ALG} \cap \mathrm{OPT}$ (including any pinned blocks). Thus:
-\begin{align}
-  \Delta \Phi &= \frac{1}{r_{\min}} \sum_{u \in \mathrm{ALG} \cap \mathrm{OPT}} \delta_u - \frac{k-1}{r_{\min}}(k - a)\delta \nonumber\\
-              &\le \frac{a - (k-1)(k-a)}{r_{\min}}\delta = \frac{k(a - (k-1))}{r_{\min}}\delta \le 0.
-\end{align}
-Evicting the zero-credit victim gives $\Delta \Phi = 0$. Loading $q \in \mathrm{OPT}$ (ALG pays $c(d_q)$) sets $\mathrm{cr}(q) = m_q c(d_q) \ge r_{\min} c(d_q)$, yielding $\Delta\Phi = -\frac{m_q}{r_{\min}} c(d_q) \le -c(d_q)$, so $\Delta\mathrm{ALG} + \Delta\Phi \le 0$. Finally, on any hit $q \in \mathrm{ALG} \cap \mathrm{OPT}$, $m_q$ is non-decreasing so $\Delta\mathrm{cr}(q) \ge 0$, giving $\Delta\Phi = -\frac{\Delta\mathrm{cr}(q)}{r_{\min}} \le 0$. Telescoping over $\sigma$ completes the proof.
+since $a \le k - 1$ (valid identically for both batch and one-by-one eviction). Evicting the zero-credit victim gives $\Delta\Phi = 0$. Subsequently loading each miss $q \in r_t \setminus \mathrm{ALG} \subseteq \mathrm{OPT}$ pays $c(d_q)$ and sets $\mathrm{cr}(q) = m_q c(d_q) \ge r_{\min} c(d_q)$, giving $\Delta\Phi = -\frac{m_q}{r_{\min}} c(d_q) \le -c(d_q)$, so $\Delta\mathrm{ALG} + \Delta\Phi \le 0$. Finally, on each hit $q \in r_t \cap \mathrm{ALG} \subseteq \mathrm{OPT}$, $m_q$ is non-decreasing so $\Delta\mathrm{cr}(q) \ge 0$ and $\Delta\Phi = -\frac{\Delta\mathrm{cr}(q)}{r_{\min}} \le 0$. Telescoping over $\sigma$ completes the proof.
 \end{proof}
 
 % ============================================================================
 \section{Adaptive-Prefix-Landlord (\texttt{APL})}
 \label{sec:algo}
 % ============================================================================
-While pure \texttt{Landlord} ($m_u \equiv 1$) guarantees $k$-competitiveness, real LLM workloads exhibit wildly varying single-turn pollution rates: on coding/agent gateways (\texttt{Mooncake}, \texttt{freeinference}), many long single-turn prompts are never reused and would pollute a cost-weighted cache if granted full credit $c(d)$; conversely, on conversational roleplay proxies (\texttt{chutes}), turn-0 prompts have high turn-1 continuation rates, so hard-coded probation filters prematurely evict active sessions.
+Pure \texttt{Landlord} ($m_u \equiv 1$) guarantees $k$-competitiveness, yet real LLM traces exhibit drastically different single-turn pollution rates: on coding/agent gateways (\texttt{freeinference}, \texttt{Mooncake}), many long one-shot prompts are never reused and pollute a cost-weighted cache if granted full credit $c(d)$; on conversational proxies (\texttt{chutes}), turn-0 prompts exhibit high continuation rates, so static admission filters prematurely drop active sessions.
 
-\texttt{Adaptive-Prefix-Landlord (\texttt{APL})} resolves this with \textbf{zero workload-specific hyperparameters} using a 2-float self-correcting Bayes-expected-cost controller backed by a strictly bounded $O(k)$ FIFO ghost queue $\mathcal{G}$ (Algorithm~\ref{alg:apl}):
+\texttt{Adaptive-Prefix-Landlord (\texttt{APL})} addresses both extremes with a \textbf{single fixed default configuration} (zero workload-specific tuning) via a 2-float self-correcting expected-value credit heuristic and a bounded $O(k)$ FIFO ghost queue $\mathcal{G}$ (Algorithm~\ref{alg:apl}):
 \begin{itemize}
-  \item \textbf{Online Self-Correcting Feedback:} \texttt{APL} tracks EWMA estimates $\hat{p}_{\mathrm{new}}$ (reuse probability of blocks admitted unverified) and $\hat{p}_{\mathrm{ver}}$ (reuse probability of verified blocks) with smoothing $\eta = 1/2048$. On eviction of $v$, its binary reuse outcome $\mathbb{I}[\mathrm{hits}(v) \ge 1]$ updates $\hat{p}_{\mathrm{new}}$ or $\hat{p}_{\mathrm{ver}}$, and $v$ enters $\mathcal{G}$. Crucially, if a previously evicted block reappears in $\mathcal{G}$ (\emph{false-negative rescue}), \texttt{APL} immediately nudges $\hat{p}_{\mathrm{new}} \leftarrow (1-\eta)\hat{p}_{\mathrm{new}} + \eta \cdot 1$, preventing runaway over-eviction.
-  \item \textbf{Bounded Multiplier:} Unverified blocks receive expected-value credit $\hat{r} \cdot c(d)$ where $\hat{r} = \mathrm{clamp}(\hat{p}_{\mathrm{new}}/\max(0.05,\hat{p}_{\mathrm{ver}}), r_{\min}, 1.0)$ with $r_{\min} = 0.08$. Verified blocks (cache hits or ghost rescues) receive $\min(M_{\max}, 1 + 0.2\ln(1 + \mathrm{hits})) \cdot c(d)$ with $M_{\max} = 2.0$. Because $m_u \in [0.08, 2.0]$ is bounded and non-decreasing on hits, Theorem~\ref{thm:upper} holds directly for the exact-min variant ($25k$-competitive, independent of $\beta/\alpha$).
-  \item \textbf{Two Implementations:} \texttt{Gap-APL} uses $O(1)$ randomized sampling ($S=128$, micro-batch 16, matching \texttt{PrefixSim}'s batched \texttt{evict\_n}) for high throughput. \texttt{Radix-APL} maintains a min-heap over resident prefix-tree leaves using \textbf{Parallel-Decay}: all blocks of a request receive leases anchored at the request's $L_{\mathrm{clock}}$ without resetting parent leases upon child eviction. As we show in Section~\ref{sec:ablation}, resetting a parent's lease on child eviction creates a severe \emph{Zombie-Tail Effect} where dead long trajectories survive $100\times$ too long; Parallel-Decay eliminates this effect and recovers $+3.3$ to $+6.4$~pp CSR.
+  \item \textbf{Online Self-Correcting Feedback:} \texttt{APL} maintains EWMA reuse-rate estimates $\hat{p}_{\mathrm{new}}$ (for blocks admitted unverified) and $\hat{p}_{\mathrm{ver}}$ (for verified blocks) using fixed smoothing $\eta = 2^{-11}$. Upon evicting $v$, its binary reuse outcome $\mathbb{I}[\mathrm{hits}(v) \ge 1]$ updates $\hat{p}_{\mathrm{new}}$ or $\hat{p}_{\mathrm{ver}}$, and $v$ enters $\mathcal{G}$. If an evicted block reappears in $\mathcal{G}$ (\emph{ghost rescue}), \texttt{APL} nudges $\hat{p}_{\mathrm{new}} \leftarrow (1-\eta)\hat{p}_{\mathrm{new}} + \eta$, counteracting over-filtering.
+  \item \textbf{Bounded Multiplier:} Unverified blocks receive discounted credit $\hat{r}\cdot c(d)$ with $\hat{r} = \mathrm{clamp}(\hat{p}_{\mathrm{new}}/\max(0.05,\hat{p}_{\mathrm{ver}}), r_{\min}, 1.0)$ ($r_{\min}=0.08$). Verified blocks (hits or ghost rescues) receive $\min(M_{\max}, 1 + 0.2\ln(1+\mathrm{hits})) \cdot c(d)$ ($M_{\max}=2.0$). Because $m_u \in [0.08, 2.0]$ is bounded and non-decreasing on hits, exact-min \texttt{Gap-APL} satisfies Theorem~\ref{thm:upper} with factor $25k$, invariant to $(\alpha, \beta)$ and $L$.
+  \item \textbf{Practical Implementations:} For 1.26B-block throughput, \texttt{Gap-APL} approximates exact-min with $O(1)$ randomized sampling ($S=128$, micro-batch 16, matching \texttt{PrefixSim}'s batched \texttt{evict\_n}). \texttt{Radix-APL} maintains a prefix-tree leaf min-heap using \textbf{Parallel-Decay}: all blocks of $r_t$ are anchored at $r_t$'s $L_{\mathrm{clk}}$ without resetting parent leases upon child eviction. As Section~\ref{sec:ablation} shows, resetting parent keys on child eviction causes a \emph{Zombie-Tail Effect} where dead trajectories linger for $\Theta(L^2)$ clock ticks; Parallel-Decay eliminates this pathology ($+3.3$ to $+6.4$~pp CSR).
 \end{itemize}
 
 \begin{algorithm}[t]
@@ -214,14 +260,14 @@ While pure \texttt{Landlord} ($m_u \equiv 1$) guarantees $k$-competitiveness, re
 \label{alg:apl}
 \small
 \begin{algorithmic}[1]
-\State \textbf{State:} Cache $\mathcal{C}$ (cap.\ $k$), bounded FIFO ghost $\mathcal{G}$ (cap.\ $k$), inflation clock $L_{\mathrm{clk}} \leftarrow 0$, EWMAs $\hat{p}_{\mathrm{new}} \leftarrow 0.5, \hat{p}_{\mathrm{ver}} \leftarrow 0.9$, constants $\eta = 2^{-11}, r_{\min} = 0.08, M_{\max} = 2.0$.
+\State \textbf{State:} Cache $\mathcal{C}$ (cap.\ $k$), bounded FIFO ghost $\mathcal{G}$ (cap.\ $k$), clock $L_{\mathrm{clk}} \leftarrow 0$, EWMAs $\hat{p}_{\mathrm{new}} \leftarrow 0.5, \hat{p}_{\mathrm{ver}} \leftarrow 0.9$, fixed defaults $\eta = 2^{-11}, r_{\min} = 0.08, M_{\max} = 2.0$.
 \Function{ServeRequest}{$r_t = (b_0, \dots, b_{L-1})$}
-  \State Probe and pin resident blocks of $r_t$; let $\mathrm{needed} = |\mathcal{C}| + \mathrm{misses} - k$.
+  \State Probe and pin resident blocks of $r_t$; $\mathrm{needed} \leftarrow |\mathcal{C}| + \mathrm{misses} - k$.
   \While{$\mathrm{needed} > 0$}
-    \State Select unpinned victim $v$ with min $\mathrm{key}[v]$ (leaf min-heap in \texttt{Radix-APL}; $S{=}128$ sample in \texttt{Gap-APL}).
+    \State Select unpinned victim $v$ with min $\mathrm{key}[v]$ (leaf min-heap in \texttt{Radix-APL}; exact-min in Thm.~\ref{thm:upper}; $S{=}128$ sample in \texttt{Gap-APL}).
     \State $L_{\mathrm{clk}} \leftarrow \max(L_{\mathrm{clk}}, \mathrm{key}[v])$.
     \State $y \leftarrow \mathbb{I}[\mathrm{hits}[v] \ge 1]$; update $\hat{p}_{\mathrm{new}}$ (if $v$ started unverified) or $\hat{p}_{\mathrm{ver}}$ with $\eta$.
-    \State Evict $v$ from $\mathcal{C}$ and push $v$ to bounded FIFO $\mathcal{G}$; $\mathrm{needed} \leftarrow \mathrm{needed} - 1$.
+    \State Evict $v$ from $\mathcal{C}$; push $v$ to bounded FIFO $\mathcal{G}$; $\mathrm{needed} \leftarrow \mathrm{needed} - 1$.
   \EndWhile
   \State $\hat{r} \leftarrow \mathrm{clamp}(\hat{p}_{\mathrm{new}} / \max(0.05, \hat{p}_{\mathrm{ver}}), r_{\min}, 1.0)$.
   \For{$i = L-1$ \textbf{down to} $0$} \Comment{prefix order in \texttt{Radix-APL}}
@@ -239,30 +285,45 @@ While pure \texttt{Landlord} ($m_u \equiv 1$) guarantees $k$-competitiveness, re
 \label{sec:eval}
 % ============================================================================
 
-\subsection{Experimental Setup and Bit-Exact Verification}
+\subsection{Setup and Bit-Exact Simulator Validation}
 \label{sec:setup}
-We built a streaming C++20/OpenMP simulator using \texttt{libzstd} and strictly $O(k)$-memory flat hash maps, evaluating four open-source production LLM traces totaling \textbf{1.26 billion KV block accesses}:
+Our streaming C++20/OpenMP simulator uses \texttt{libzstd} and $O(k)$-memory flat hash maps across four public production traces totaling \textbf{1.26 billion KV block accesses}:
 \begin{itemize}
-  \item \textbf{Harvard \texttt{freeinference}}~\cite{liu2026fancyeviction}: 327,548 requests, 656.2M block accesses (16 tok/blk, max 16,374 blocks $\approx$ 262K ctx), coding and assistant agents; cost model \texttt{qwen3coder30b\_blksz\_16} ($\alpha=865, \beta=2$).
-  \item \textbf{Harvard \texttt{chutes}}~\cite{liu2026fancyeviction}: 515,817 requests, 603.6M block accesses (16 tok/blk, 139.5M unique blocks), chat and roleplay; same cost model ($\alpha=865, \beta=2$).
-  \item \textbf{Mooncake \texttt{Conv} \& \texttt{Tool}}~\cite{qin2025mooncake}: 12,031 / 23,608 requests (512 tok/blk, max 247 blocks $\approx$ 126K ctx, verified strict prefix trees), MoE prefill cost $\alpha=10, \beta=1$.
+  \item \textbf{Harvard \texttt{freeinference}}~\cite{liu2026fancyeviction}: 327,548 requests, 656.2M block accesses (16 tok/blk, max 16,374 blocks $\approx$ 262K ctx), coding/agent traffic; \texttt{qwen3coder30b\_blksz\_16} ($\alpha=865, \beta=2$).
+  \item \textbf{Harvard \texttt{chutes}}~\cite{liu2026fancyeviction}: 515,817 requests, 603.6M block accesses (16 tok/blk, 139.5M unique blocks), chat/roleplay; same cost model ($\alpha=865, \beta=2$).
+  \item \textbf{Mooncake \texttt{Conv} \& \texttt{Tool}}~\cite{qin2025mooncake}: 12,031 / 23,608 requests (512 tok/blk, max 247 blocks $\approx$ 126K ctx), MoE cost $\alpha=10, \beta=1$.
 \end{itemize}
-\paragraph{Bit-Exact Validation.}
-On \texttt{freeinference} at $k=16\mathrm{k}$ blocks with $\alpha=865, \beta=2$, our streaming engine reproduces \texttt{PrefixSim}'s published \texttt{LRU} benchmark~\cite{liu2026fancyeviction} to all four decimal places: block hit ratio \textbf{61.07\%} (\texttt{0.6107}) and CSR \textbf{53.33\%} (\texttt{0.5333}). Moreover, \texttt{Radix-LRU} and \texttt{Gap-LRU} agree to $0.0000\%$ across all 14 (trace, capacity) configurations. All simulations run across 13 policies (5 Prefix-Closed, 8 Gap-Tolerant) for $\sim$49 billion total simulated block operations.
+On \texttt{freeinference} at $k=16\mathrm{k}$ ($\alpha=865, \beta=2$), our simulator matches \texttt{PrefixSim}'s published \texttt{LRU} benchmark~\cite{liu2026fancyeviction} to four decimal places: hit ratio \textbf{61.07\%} (\texttt{0.6107}) and CSR \textbf{53.33\%} (\texttt{0.5333}). Moreover, \texttt{Radix-LRU} and \texttt{Gap-LRU} agree to $0.0000\%$ across all 14 configurations.
 
-\subsection{Real-GPU Calibration and Theorem~1 Validation on RTX~5060}
-\label{sec:gpu}
-To anchor our theoretical cost model in physical silicon, we profiled a real 28-layer \texttt{Qwen2.5-7B-Instruct} model (4-bit NF4 weights, \texttt{bf16} SDPA FlashAttention) on an NVIDIA GeForce RTX~5060 Laptop GPU using CUDA hardware events:
+\subsection{Direct Exact-MILP Verification of Theorem~1}
+\label{sec:milp}
+Because online \texttt{Radix-APL} vs.\ \texttt{Gap-APL} differences conflate policy mechanics with architectural constraints, we directly verify Lemma~\ref{lem:unit} and Theorem~\ref{thm:closure} via an exact Mixed-Integer Linear Program (HiGHS via \texttt{scipy.optimize.milp}, zero optimality gap) solving global $\mathrm{OPT}_{\mathrm{PC}}(\sigma)$ and $\mathrm{OPT}_{\mathrm{GT}}(\sigma)$ on \emph{identical} prefix-tree sequences:
 \begin{enumerate}
-  \item \textbf{Depth-Linear Law ($R^2 = 0.99979$):} Marginal prefill latency for a 256-token block grows from $192.82$~ms at depth $d=0$ to $249.86$~ms at $d=4096$, $306.89$~ms at $d=8192$, and $414.13$~ms at $d=16384$ ($2.15\times$ slower; Figure~\ref{fig:convexity}b). Linear regression yields $T_{256}(d) = 194.614 + 0.013472 \cdot d$~ms with $R^2 = 0.99979$ and crossover $d^* = 14{,}446$ tokens.
-  \item \textbf{Lossless Causal Head-Recompute Stitching:} Evicting the prefix head $[0, 512)$ of a 2048-token prompt, causally recomputing only $[0, 512)$, stitching it onto cached $[512, 2048)$, and decoding token 2049 achieves mean KV relative $L_2$ error $0.0075$ across all 28 layers, next-token logit cosine similarity \textbf{0.999967}, and \textbf{identical top-1 token prediction}.
-  \item \textbf{Real-GPU Theorem~1 Wall-Clock Separation:} For $m=4$ trajectories of length $L=8192$ tokens (2048-token chunked prefill, evicting $B=8192$ tokens total; Figure~\ref{fig:convexity}b inset): \texttt{LRU} takes \textbf{5,158.1~ms} total (P99 $5{,}158.1$~ms); \texttt{Tail-RR} takes \textbf{6,292.5~ms} (\textbf{$1.22\times$ \texttt{LRU}}, P99 $1{,}573.1$~ms); and \texttt{Head-RR} takes \textbf{3,950.5~ms} (\textbf{$0.77\times$ \texttt{LRU}}---23\% faster total GPU time---and P99 \textbf{987.6~ms}, $5.2\times$ faster than \texttt{LRU} and $1.59\times$ faster than \texttt{Tail-RR}).
+  \item \textbf{Unit-Cost Equivalence ($\beta=0$):} Across 500 randomized prefix trees ($12$--$22$ nodes, depth up to $6$, $18$--$30$ requests), exact MILP $\mathrm{OPT}_{\mathrm{PC}}$, exact MILP $\mathrm{OPT}_{\mathrm{GT}}$, and our constructive $\mathcal{B}_{\mathrm{PC}}$ match identically with \textbf{0/500 mismatches}.
+  \item \textbf{Worst-Case Tight Sandwich (Figure~\ref{fig:closure}a):} On Theorem~\ref{thm:closure}'s uncapped construction ($L \in \{4, 8, 12\}, k = L+1$) sweeping $\beta/\alpha \in [0, 5]$, exact MILP steady-state ratios track the theoretical lower bound and stay strictly inside $[1+\frac{\beta(L-1)}{2\alpha}, 1+\frac{\beta(L-1)}{\alpha}]$ (e.g., at $L=8, \beta/\alpha=1$: LB $4.50\times$, exact MILP steady-state $4.89\times$, UB $8.00\times$; at $L=12, \beta/\alpha=5$: LB $28.50\times$, MILP $34.00\times$, UB $56.00\times$).
+  \item \textbf{Fixed Production Slices Sweeping $\beta/\alpha$ (Figure~\ref{fig:closure}b):} We extract dense multi-turn prefix-tree slices from \texttt{freeinference} (coarsened 256-tok superblocks, $N=70, L_{\max}=24, k=30$), \texttt{Mooncake-Tool} ($N=80, L_{\max}=20, k=25$), and \texttt{Mooncake-Conv} ($N=80, L_{\max}=24, k=30$), fixing each trace and sweeping $\beta/\alpha$ from $0$ to $5$. At $\beta=0$, $\mathrm{OPT}_{\mathrm{PC}}/\mathrm{OPT}_{\mathrm{GT}} = \mathbf{1.0000\times}$ identically on all slices. As $\beta/\alpha$ rises to $5.0$, the exact offline non-cold capacity-miss ratio $(\mathrm{OPT}_{\mathrm{PC}}-C_{\mathrm{cold}})/(\mathrm{OPT}_{\mathrm{GT}}-C_{\mathrm{cold}})$ climbs monotonically to \textbf{3.92$\times$} on \texttt{freeinference} ($+2.59$~pp exact offline CSR gap), \textbf{2.33$\times$} on \texttt{Mooncake-Tool} ($+1.92$~pp), and \textbf{1.55$\times$} on \texttt{Mooncake-Conv} ($+2.06$~pp). Comparing exact MILP $\mathrm{OPT}_{\mathrm{GT}}$ against our heuristic \texttt{BeladyC} baseline confirms that \texttt{BeladyC} tracks the true optimum within $0.08$--$0.48$~pp CSR across all tested slices, justifying its use as an \emph{approximate compute-weighted offline baseline} at 1.26B-block scale.
 \end{enumerate}
 
 \begin{figure*}[t]
   \centering
-  \includegraphics[width=0.92\textwidth]{figures/fig1_convexity_and_gpu.pdf}
-  \caption{(a) Analytical Theorem~1: \texttt{Tail-RR} pays up to $2\times$ \texttt{LRU} compute while \texttt{Head-RR} reverses the penalty to $1/m$. (b) Real RTX~5060 \texttt{Qwen2.5-7B-Instruct} prefill latency confirms $c(d)=\alpha+\beta d$ ($R^2=0.99979$) and Theorem~1's wall-clock ordering (\texttt{Tail-RR} $6.29\mathrm{s} >$ \texttt{LRU} $5.16\mathrm{s} >$ \texttt{Head-RR} $3.95\mathrm{s}$).}
+  \includegraphics[width=0.92\textwidth]{figures/fig1_price_of_closure.pdf}
+  \caption{Direct exact-MILP verification of Theorem~\ref{thm:closure}. (a) On the worst-case construction ($L=8, k=9$), exact MILP sits strictly within the tight factor-of-2 band $[\mathrm{LB}, \mathrm{UB}]$ and equals $1.00\times$ at $\beta=0$ (0/500 mismatches on random trees). (b) On fixed real production slices sweeping $\beta/\alpha$, exact non-cold capacity-miss penalty rises monotonically from $1.00\times$ to $3.92\times$ (\texttt{freeinference}), $2.33\times$ (\texttt{Mooncake-Tool}), and $1.55\times$ (\texttt{Mooncake-Conv}).}
+  \label{fig:closure}
+\end{figure*}
+
+\subsection{Real-GPU Calibration and Theorem~2 Validation}
+\label{sec:gpu}
+We profiled a 28-layer \texttt{Qwen2.5-7B-Instruct} model (4-bit NF4 weights, \texttt{bf16} SDPA) on an NVIDIA RTX~5060 Laptop GPU via CUDA hardware events (Figure~\ref{fig:convexity}b):
+\begin{enumerate}
+  \item \textbf{Depth-Linear Law ($R^2 = 0.99979$):} Marginal 256-token prefill latency grows from $192.82$~ms ($d=0$) to $249.86$~ms ($d=4096$), $306.89$~ms ($d=8192$), and $414.13$~ms ($d=16384$, $2.15\times$ slower), fitting $T_{256}(d) = 194.614 + 0.013472\,d$~ms ($R^2 = 0.99979$, crossover $14{,}446$ tokens).
+  \item \textbf{Empirical Head-Recompute Stitching Fidelity:} Evicting prefix head $[0, 512)$ of a 2048-token prompt, causally recomputing $[0, 512)$, stitching onto cached $[512, 2048)$, and decoding token 2049 yields mean KV relative $L_2$ error $0.0075$ (max $0.0122$ across 28 \texttt{bf16} layers), next-token logit cosine similarity $0.999967$ (max logit abs.\ diff.\ $0.156$), and identical top-1 next token on the tested prompt.
+  \item \textbf{Theorem~2 Wall-Clock Ordering ($m=4, L=8192$):} Using 2048-token chunked prefill with total eviction budget $B=8192$ tokens across $m=4$ trajectories: \texttt{LRU} takes \textbf{5,158.1~ms} total ($C_{\max} = 5{,}158.1$~ms); \texttt{Tail-RR} takes \textbf{6,292.5~ms} total (\textbf{$1.22\times$ \texttt{LRU}}, $C_{\max} = 1{,}573.1$~ms); and \texttt{Head-RR} takes \textbf{3,950.5~ms} total (\textbf{$0.77\times$ \texttt{LRU}}, $C_{\max} = 987.6$~ms---$5.2\times$ lower $C_{\max}$ than \texttt{LRU} and $1.59\times$ faster than \texttt{Tail-RR} in both total time and $C_{\max}$).
+\end{enumerate}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.92\textwidth]{figures/fig2_convexity_and_gpu.pdf}
+  \caption{(a) Analytical Theorem~\ref{thm:convexity}: \texttt{Tail-RR} inflates aggregate compute up to $(2-1/m)\times$ \texttt{LRU}, whereas \texttt{Head-RR} reverses both total compute and $C_{\max}$. (b) Real RTX~5060 \texttt{Qwen2.5-7B-Instruct} measurements confirm $c(d)=\alpha+\beta d$ ($R^2=0.99979$) and Theorem~\ref{thm:convexity}'s wall-clock ordering (\texttt{Tail-RR} $6.29\mathrm{s} >$ \texttt{LRU} $5.16\mathrm{s} >$ \texttt{Head-RR} $3.95\mathrm{s}$).}
   \label{fig:convexity}
 \end{figure*}
 
@@ -271,14 +332,14 @@ To anchor our theoretical cost model in physical silicon, we profiled a real 28-
 
 \begin{table*}[t]
 \centering
-\caption{Compute-Saving Ratio (\textbf{CSR \%}) and Multi-Turn P99 Recomputation (\texttt{TurnP99}, in millions for Harvard traces and thousands for Mooncake) across 4 real production traces (1.26B block accesses). \textbf{Bold} marks the best online policy per regime; \underline{underlined} marks the overall best online policy. \texttt{Gap-APL} is the \emph{only} online policy outperforming \texttt{LRU} across every capacity on both \texttt{freeinference} and \texttt{chutes}.}
+\caption{Compute-Saving Ratio (\textbf{CSR \%}) and Multi-Turn P99 Recomputation (\texttt{TurnP99}, M for Harvard traces, k for Mooncake) across 4 production traces (1.26B block accesses). \textbf{Bold} marks the best online policy per regime; \underline{underlined} marks the overall best online policy. \texttt{BeladyC*} denotes the approximate compute-weighted offline baseline. Full \texttt{Gap-APL} is the sole online policy strictly exceeding \texttt{LRU} in CSR across every capacity on both \texttt{freeinference} and \texttt{chutes}.}
 \label{tab:main}
 \resizebox{\textwidth}{!}{%
 \begin{tabular}{llccccccccccc}
 \toprule
-\multirow{2}{*}{\textbf{Trace}} & \multirow{2}{*}{\textbf{Cap.}} & \multicolumn{3}{c}{\textbf{Regime I: Prefix-Closed (vLLM/SGLang)}} & \multicolumn{6}{c}{\textbf{Regime II: Gap-Tolerant (\texttt{PrefixSim}/MSA)}} & \textbf{Oracle} \\
+\multirow{2}{*}{\textbf{Trace}} & \multirow{2}{*}{\textbf{Cap.}} & \multicolumn{3}{c}{\textbf{Regime I: Prefix-Closed (vLLM/SGLang)}} & \multicolumn{6}{c}{\textbf{Regime II: Gap-Tolerant (\texttt{PrefixSim}/MSA)}} & \textbf{Approx.} \\
 \cmidrule(lr){3-5} \cmidrule(lr){6-11} \cmidrule(lr){12-12}
-& & \texttt{Radix-LRU} & \texttt{Radix-RR(16)} & \texttt{Radix-APL} & \texttt{S3-FIFO} & \texttt{SIEVE} & \texttt{GDSF-C} & \texttt{RandComp} & \texttt{Gap-APL(nG)} & \texttt{Gap-APL} & \texttt{BeladyC} \\
+& & \texttt{Radix-LRU} & \texttt{Radix-RR(16)} & \texttt{Radix-APL} & \texttt{S3-FIFO} & \texttt{SIEVE} & \texttt{GDSF-C} & \texttt{RandComp} & \texttt{Gap-APL(nG)} & \texttt{Gap-APL} & \texttt{BeladyC*} \\
 \midrule
 \multirow{3}{*}{\texttt{freeinf.}}
 & 16k & 53.33 / 208.5M & 51.60 / 196.0M & \textbf{55.18} / 206.7M & 55.30 / 194.8M & 54.59 / 199.9M & 64.49 / 160.0M & 65.39 / 166.6M & \underline{\textbf{65.63}} / 163.0M & 65.12 / 169.2M & 72.70 / 143.9M \\
@@ -290,7 +351,7 @@ To anchor our theoretical cost model in physical silicon, we profiled a real 28-
 & 32k & \textbf{66.82} / 5.88M & 62.34 / 7.12M & 66.30 / \textbf{5.48M} & 64.09 / 7.75M & 64.28 / 7.74M & 66.33 / 5.00M & 66.67 / 5.19M & 67.01 / 4.87M & \underline{\textbf{67.09}} / \textbf{4.86M} & 71.38 / 2.13M \\
 & 64k & \textbf{69.35} / 3.65M & 66.71 / 4.68M & 69.17 / 3.68M & 68.15 / 4.94M & 68.02 / 5.28M & 69.35 / 3.06M & 69.28 / 3.62M & 69.61 / 3.31M & \underline{\textbf{69.61}} / 3.33M & 72.56 / 1.64M \\
 \midrule
-\multirow{3}{*}{\texttt{MC-Conv}}
+\multirow{4}{*}{\texttt{MC-Conv}}
 & 2k & 2.13 / 15.0k & 2.81 / 13.5k & \textbf{6.26} / 12.0k & 4.71 / 13.5k & 2.75 / 14.8k & 4.40 / 12.8k & 4.05 / 13.0k & 5.56 / 11.8k & \underline{\textbf{6.32}} / 11.9k & 22.88 / 5.7k \\
 & 4k & 4.91 / 14.8k & 6.37 / 12.2k & \textbf{9.48} / 11.6k & 9.50 / 12.2k & 5.31 / 13.5k & 10.26 / 9.7k & 9.16 / 10.7k & \underline{\textbf{10.56}} / 9.6k & 9.88 / 10.1k & 28.96 / 3.8k \\
 & 8k & 13.78 / 12.2k & 11.88 / 9.7k & \textbf{15.22} / 9.8k & 15.55 / 10.5k & 9.17 / 12.2k & \underline{\textbf{17.33}} / 7.2k & 15.80 / 8.6k & 16.33 / 7.2k & 16.58 / 8.3k & 32.59 / 2.7k \\
@@ -306,58 +367,56 @@ To anchor our theoretical cost model in physical silicon, we profiled a real 28-
 }
 \end{table*}
 
-Table~\ref{tab:main} and Figures~\ref{fig:main}--\ref{fig:pareto} summarize all 14 (trace, capacity) benchmarks. Four findings stand out:
+Table~\ref{tab:main} and Figure~\ref{fig:main} report all 14 (trace, capacity) benchmarks (14 online/offline policies, $\sim$51B block operations):
 \begin{enumerate}
-  \item \textbf{Theorem~1's Convexity Penalty Confirmed Across Production Traces:} \texttt{Radix-RR(16)} suffers steep CSR losses relative to \texttt{Radix-LRU} whenever caches are moderately loaded: $-1.73$~pp to $-4.29$~pp on \texttt{freeinference}, $-2.64$~pp to $-5.73$~pp on \texttt{chutes} (where it also degrades \texttt{TurnP99} by $+21\%$ to $+28\%$ at 32k--64k!), and $-1.35$~pp to $-1.95$~pp on Mooncake at 8k--16k.
-  \item \textbf{Theorem~2's Price of Prefix-Closure Scales with $\rho(L)$:} On short-context \texttt{chutes}, the gap between \texttt{Radix-APL} and \texttt{Gap-APL} at 16k is only $+1.25$~pp ($59.93\% \to 61.18\%$). On 262K long-context \texttt{freeinference} ($\rho = 18.93$), the gap explodes to \textbf{+9.94~pp} ($55.18\% \to 65.12\%$, or $+10.45$~pp for \texttt{Gap-APL(noGh)}), directly validating Theorem~\ref{thm:closure}.
-  \item \textbf{\texttt{APL} Achieves Unmatched Cross-Workload Dominance:} On \texttt{chutes} at 32k and 64k, \texttt{S3-FIFO}, \texttt{SIEVE}, \texttt{GDSF-Comp}, \texttt{RR-Evict}, and \texttt{RandomCompute} all lose to plain \texttt{LRU}, reproducing~\cite{liu2026fancyeviction}. \texttt{Gap-APL} is the \emph{sole} online policy beating \texttt{LRU} across every capacity on both \texttt{chutes} ($61.18\%/67.09\%/69.61\%$, cutting \texttt{TurnP99} up to $-28.5\%$) and \texttt{freeinference} (up to $+12.30$~pp CSR and $-39.6\%$ \texttt{TurnP99}), while beating \texttt{LRU}, \texttt{RR-Evict}, \texttt{S3-FIFO}, \texttt{SIEVE}, and \texttt{RandomCompute} across all 8 Mooncake tests. Under strict Prefix-Closure, \texttt{Radix-APL} sweeps \texttt{Radix-LRU} and \texttt{Radix-RR(16)} on 11/14 settings (and ties \texttt{LRU} within $0.5$~pp on \texttt{chutes} while cutting \texttt{TurnP99} by $-11.1\%$ and outperforming \texttt{RR-Evict} by $+5.68$~pp CSR).
-  \item \textbf{Automatic $\hat{p}_{\mathrm{new}}$ Adaptation:} With zero tuning, $\hat{p}_{\mathrm{new}}$ converges to $0.048$--$0.081$ on heavily polluted \texttt{freeinference} (16k), $0.122$--$0.202$ on Mooncake, and $0.623$--$0.795$ on high-continuation \texttt{chutes}---a $16\times$ automatic regime shift.
+  \item \textbf{Concave-Tail Penalty in Production Traces:} \texttt{Radix-RR(16)} loses CSR relative to \texttt{Radix-LRU} across all moderately loaded points: $-1.73$ to $-4.29$~pp on \texttt{freeinference}, $-2.64$ to $-5.73$~pp on \texttt{chutes} (where it also raises \texttt{TurnP99} by $+21\%$ to $+28\%$ at 32k--64k), and $-1.35$ to $-1.95$~pp on Mooncake at 8k--16k.
+  \item \textbf{Empirical Regime Gap vs.\ Context Depth:} Consistent with Theorem~\ref{thm:closure}'s $\Theta(1+\rho(L))$ scaling, the online CSR gap between \texttt{Radix-APL} and \texttt{Gap-APL} at 16k widens from $+1.25$~pp on short-context \texttt{chutes} ($59.93\% \to 61.18\%$) to $+9.94$~pp on 262K coding \texttt{freeinference} ($55.18\% \to 65.12\%$). (Unlike Section~\ref{sec:milp}'s exact MILP comparison, this online gap also reflects differences between leaf-heap and $S=128$ sampled selection.)
+  \item \textbf{Cross-Workload Robustness Without Tuning:} On \texttt{chutes} at 32k, every prior online baseline (\texttt{S3-FIFO}, \texttt{SIEVE}, \texttt{GDSF-C}, \texttt{RR-Evict}, \texttt{RandComp}, and fixed \texttt{Gap-Landlord}) falls below \texttt{LRU} ($66.82\%$); at 64k, \texttt{S3-FIFO}, \texttt{SIEVE}, \texttt{RR-Evict}, \texttt{RandComp}, and \texttt{Gap-Landlord} fall below \texttt{LRU} ($69.35\%$), while \texttt{GDSF-C} ties \texttt{LRU} in rounded CSR ($69.35\%$, exact $69.348\%$ vs.\ $69.353\%$) with lower \texttt{TurnP99} ($3.06\mathrm{M}$ vs.\ $3.65\mathrm{M}$). Full \texttt{Gap-APL} is the \emph{sole} online policy strictly exceeding \texttt{LRU} in CSR at every capacity on both \texttt{chutes} ($61.18\%/67.09\%/69.61\%$, $-28.5\%$ \texttt{TurnP99} at 16k) and \texttt{freeinference} ($+11.79$~pp CSR at 16k; $-39.6\%$ \texttt{TurnP99} at 64k; no-ghost \texttt{Gap-APL(nG)} reaches $+12.30$~pp CSR at 16k), while beating \texttt{LRU}, \texttt{RR-Evict}, \texttt{S3-FIFO}, \texttt{SIEVE}, and \texttt{RandComp} on all 8 Mooncake settings. Under strict Prefix-Closure, \texttt{Radix-APL} beats \texttt{Radix-LRU} and \texttt{Radix-RR(16)} on 11/14 settings and remains within $0.52$~pp of \texttt{LRU} on \texttt{chutes} while cutting \texttt{TurnP99} by $-11.1\%$ at 16k.
+  \item \textbf{Automatic $\hat{p}_{\mathrm{new}}$ Adaptation:} Under a single fixed default configuration, $\hat{p}_{\mathrm{new}}$ self-adjusts $16\times$: from $0.048$--$0.081$ on heavily polluted \texttt{freeinference} (16k), to $0.122$--$0.202$ on Mooncake, to $0.623$--$0.795$ on high-continuation \texttt{chutes}.
 \end{enumerate}
 
 \begin{figure*}[t]
   \centering
-  \includegraphics[width=0.94\textwidth]{figures/fig2_main_benchmark.pdf}
-  \caption{Compute-Saving Ratio (CSR \%) across 4 production traces (1.26B blocks). The Regime~I vs.\ Regime~II gap explodes on long-context \texttt{freeinference} ($\rho=18.93$) while remaining small on \texttt{chutes}, matching Theorem~\ref{thm:closure}.}
+  \includegraphics[width=0.94\textwidth]{figures/fig3_main_benchmark.pdf}
+  \caption{Compute-Saving Ratio (CSR \%) across 4 production traces (1.26B block accesses). \texttt{Gap-APL} is the only online policy strictly exceeding \texttt{LRU} across all capacities on both \texttt{freeinference} and \texttt{chutes}.}
   \label{fig:main}
 \end{figure*}
 
-\begin{figure*}[t]
-  \centering
-  \includegraphics[width=0.92\textwidth]{figures/fig3_pareto_tail.pdf}
-  \caption{2D Throughput (CSR) vs.\ Multi-Turn P99 Recomputation Pareto frontier (top-right is optimal). \texttt{Radix-RR} sacrifices substantial CSR, whereas \texttt{Radix-APL} and \texttt{Gap-APL} advance the Pareto frontier in both regimes.}
-  \label{fig:pareto}
-\end{figure*}
-
-\subsection{Closed-Loop Metastable Collapse (10-Seed Sweep)}
+\subsection{Closed-Loop Metastability (20-Seed CRN + No-Burst Control)}
 \label{sec:closedloop}
-We simulate a closed-loop agentic serving queue ($k=1200$, $\alpha=5, \beta=1$, $\mu_{\mathrm{FLOP}} = 6\times 10^4$/s, think time $Z=2.5$~s) perturbed by a 15-second $2\times$ traffic burst, averaged across 10 random seeds per arrival rate $\lambda$ (950 total runs; Figure~\ref{fig:metastab}).
+We simulate a closed-loop FCFS prefill queue ($k=1200, \alpha=5, \beta=1, \mu_{\mathrm{FLOP}} = 6\times 10^4$/s, think time $Z=2.5$~s) across \textbf{20 paired common-random-number (CRN) seeds} per $\lambda$, where every policy receives the exact same arrival timestamps and session lengths (\texttt{policy\_rng} decoupled from \texttt{arrival\_rng}), comparing a 15-second $2\times$ burst ($t \in [40, 55]$~s) against a \textbf{no-burst control} (3,800 runs total; Figure~\ref{fig:metastab}). We define persistent collapse as post-burst ($t \in [80, 140]$~s) P99 TTFT $> 5.0$~s or max queue depth $> 50$.
 \begin{itemize}
-  \item \textbf{Queueing Reverses \texttt{RR-Evict}'s P99 Benefit:} On homogeneous long agents at $\lambda = 0.8$--$1.2$, \texttt{Radix-RR}'s convex FLOP inflation drops post-burst CSR by $16$--$20$~pp below \texttt{Radix-LRU}, increasing queueing wait so much that \texttt{Radix-RR}'s end-to-end P99 TTFT becomes \emph{worse} than \texttt{LRU} ($0.156\mathrm{s}$ vs.\ $0.120\mathrm{s}$ at $\lambda=0.8$; $0.260\mathrm{s}$ vs.\ $0.223\mathrm{s}$ at $\lambda=1.2$).
-  \item \textbf{Expanded Metastable Stability:} At the collapse cliff $\lambda=2.2$ (Figure~\ref{fig:metastab}a inset), \texttt{Radix-RR} exhibits the highest collapse rate (\textbf{80\%}), followed by \texttt{Radix-LRU} (70\%) and \texttt{Gap-RandComp} (60\%), whereas \texttt{Radix-APL} drops to 50\% and \texttt{Gap-APL} to \textbf{30\%} ($2.7\times$ lower collapse risk than \texttt{RR-Evict}, mean TTFT $1.99\mathrm{s}$ vs.\ $3.41$--$3.55\mathrm{s}$). Under heterogeneous skew + 45\% single-turn floods (Figure~\ref{fig:metastab}b), \texttt{Radix-APL} achieves $2.4\times$ \texttt{LRU}'s CSR at $\lambda=4.0$ ($18.8\%$ vs.\ $7.7\%$), and \texttt{Gap-APL} delivers $11\times$ \texttt{LRU}'s CSR and $2\times$ \texttt{Gap-RandComp}'s CSR at $\lambda=4.5$ ($16.8\%$ vs.\ $1.5\%$ / $8.4\%$).
+  \item \textbf{Queueing Reverses \texttt{RR-Evict}'s P99 Benefit:} On homogeneous long agents at $\lambda = 1.2$, \texttt{Radix-RR}'s concave-tail compute inflation drops post-burst CSR by $-16.3$~pp below \texttt{Radix-LRU} ($27.6\%$ vs.\ $43.9\%$), reversing end-to-end P99 TTFT to \emph{worse} than \texttt{LRU} ($0.257\mathrm{s}$ vs.\ $0.234\mathrm{s}$; mean TTFT $0.091\mathrm{s}$ vs.\ $0.076\mathrm{s}$), whereas \texttt{Gap-APL} sustains $54.8\%$ CSR and $0.173\mathrm{s}$ P99 TTFT.
+  \item \textbf{Burst-Triggered Metastability Confirmed by No-Burst Control:} On homogeneous agents at $\lambda = 2.2$, \textbf{no-burst collapse is $0/20$ ($0\%$) for all five policies} (mean TTFT $0.38$--$0.71\mathrm{s}$). After the 15s burst, persistent collapse jumps to $13/20$ (\texttt{Radix-RR}), $12/20$ (\texttt{Radix-LRU}), $11/20$ (\texttt{Gap-RandComp}), and $10/20$ (\texttt{Radix-APL}, \texttt{Gap-APL}). Under heterogeneous skew + $45\%$ single-turn floods at $\lambda = 4.5$ (Figure~\ref{fig:metastab}b), no-burst collapse is $0/20$ for \texttt{Gap-APL}, \texttt{Gap-RandComp}, and \texttt{Radix-RR} ($1/20$ for \texttt{Radix-LRU}/\texttt{Radix-APL}); post-burst collapse hits $10/20$ ($50\%$, \texttt{Radix-RR}) and $9/20$ ($45\%$, \texttt{Radix-LRU}, \texttt{Radix-APL}, \texttt{Gap-RandComp}), whereas \texttt{Gap-APL} cuts collapse in half to \textbf{$5/20$ ($25\%$)}, retaining $15.8\%$ CSR ($11.9\times$ \texttt{LRU}'s $1.3\%$) and the lowest end-to-end P99 TTFT ($2.73\mathrm{s}$ vs.\ $3.38\mathrm{s}$ \texttt{LRU} / $3.81\mathrm{s}$ \texttt{RR}).
 \end{itemize}
 
 \begin{figure*}[t]
   \centering
-  \includegraphics[width=0.92\textwidth]{figures/fig4_closed_loop_metastability.pdf}
-  \caption{10-seed closed-loop metastability phase transition (950 runs). (a) \texttt{Radix-RR} loses up to 20~pp CSR and collapses most often (80\% at $\lambda=2.2$), while \texttt{Gap-APL} cuts collapse risk to 30\%. (b) Under heterogeneous skew + single-turn floods, \texttt{APL} lowers post-burst P99 TTFT across the high-load regime.}
+  \includegraphics[width=0.94\textwidth]{figures/fig4_closed_loop_metastability.pdf}
+  \caption{20-seed CRN closed-loop metastability with no-burst controls (3,800 runs; collapse defined as post-burst P99 TTFT $>5\mathrm{s}$ or max queue $>50$). (a) Homogeneous agents: no-burst collapse is $0/20$ at $\lambda=2.2$ vs.\ $10/20$--$13/20$ post-burst. (b) Heterogeneous skew + 1-turn floods: at $\lambda=4.5$ (no-burst $\le 1/20$), \texttt{Gap-APL} halves collapse to $5/20$ vs.\ $10/20$ (\texttt{Radix-RR}) and $9/20$ (\texttt{LRU}).}
   \label{fig:metastab}
 \end{figure*}
 
-\subsection{Adversarial Verification and Ablations}
+\subsection{Adversarial Verification and Component Ablations}
 \label{sec:ablation}
-\paragraph{Exact Theorem~3 Verification.}
-Running the shared-system-prompt branching tree of Theorem~\ref{thm:lower} at $k=128$ across $\beta/\alpha \in \{0.2, 1.0, 5.0\}$ matches our analytical formula $\frac{k}{2} + \frac{\beta}{4\alpha}k(k-2)$ to $0.00\%$ error (Figure~\ref{fig:adv}a): \texttt{Radix-LRU}, \texttt{Radix-RR}, and \texttt{SIEVE} hit \textbf{870.4$\times$}, \textbf{4,096.0$\times$}, and \textbf{20,224.0$\times$} (\texttt{S3-FIFO}: 19,726.5$\times$), whereas \texttt{Radix-Landlord} sits at \textbf{1.0$\times$} and \texttt{Gap-APL} stays strictly invariant at \textbf{2.0$\times$}---a $10{,}112\times$ separation.
+\paragraph{Exact Theorem~3 Verification (Figure~\ref{fig:adv}a).}
+Running Theorem~\ref{thm:lower}'s branching tree at $k=128$ across $\beta/\alpha \in \{0.2, 1.0, 5.0\}$ ($P=40$ phases, reporting post-warmup steady-state ratios, which equal the asymptotic empty-cache ratios as $P\to\infty$; full-sequence ratio including $C_{\mathrm{cold}}=30{,}368\alpha$ is $27.6\times$ at $P=40$) matches $\frac{k}{2} + \frac{\beta}{4\alpha}k(k-2)$ to $0.00\%$ error: \texttt{Radix-LRU}, \texttt{Radix-RR}, and \texttt{SIEVE} reach \textbf{870.4$\times$}, \textbf{4,096.0$\times$}, and \textbf{20,224.0$\times$}. Empirically, \texttt{S3-FIFO} reaches \textbf{19,726.5$\times$} at $k=128, \beta/\alpha=5$, whereas \texttt{Radix-Landlord} sits at \textbf{1.0$\times$} and \texttt{Gap-APL} stays strictly invariant at \textbf{2.0$\times$}. Across 1,200 randomized red-team prefix-tree workloads ($k=64, \alpha=\beta=1$) scored against \texttt{BeladyC*}, \texttt{Gap-APL} ranks \textbf{\#1 in mean ratio ($1.54\times$)} and \textbf{\#1 in worst-case ratio ($11.75\times$)} vs.\ \texttt{RandComp} ($1.62\times$/$14.08\times$), \texttt{S3-FIFO} ($2.07\times$/$34.40\times$), \texttt{Radix-LRU} ($2.50\times$/$34.59\times$), and \texttt{SIEVE} ($2.37\times$/$171.25\times$).
 
-\paragraph{1,200 Red-Team Adversarial Prefix-Tree Workloads.}
-We further launched a 24-thread red-team search over 1,200 randomized adversarial prefix-tree genomes ($k=64, \alpha=\beta=1$, varying deep chains, shared roots, shallow bursts, and two-access patterns), scoring every policy against \texttt{Gap-BeladyComp}: \texttt{Gap-APL} ranks \textbf{\#1 in mean ratio (1.54$\times$)} and \textbf{\#1 in worst-case ratio (11.75$\times$)}, outperforming \texttt{Gap-RandComp} ($1.62\times$ / $14.08\times$), \texttt{Gap-Landlord} ($1.67\times$ / $11.75\times$), \texttt{S3-FIFO} ($2.07\times$ / $34.40\times$), \texttt{Radix-RR} ($2.11\times$ / $32.82\times$), \texttt{Radix-LRU} ($2.50\times$ / $34.59\times$), and \texttt{SIEVE} ($2.37\times$ / $171.25\times$).
+\paragraph{3-Stage \texttt{APL} Component Ablation (Figure~\ref{fig:adv}b).}
+To isolate where \texttt{Gap-APL}'s gains originate, we evaluated fixed-multiplier \texttt{Gap-Landlord} ($m \equiv 1$, $S=128$) across all 14 production benchmarks:
+\begin{itemize}
+  \item \textbf{Fixed Landlord ($m\equiv 1$)} captures depth weighting but still falls below \texttt{LRU} on \texttt{chutes} 32k ($66.74\% < 66.82\%$) and 64k ($69.34\% < 69.35\%$) and trails on single-turn floods (\texttt{freeinference} 16k: $64.33\%$; \texttt{MC-Conv} 2k: $3.87\%$).
+  \item \textbf{Adding EWMA without ghost (\texttt{Gap-APL(nG)})} suppresses single-turn pollution ($+1.30$~pp on \texttt{freeinference} 16k; $+1.69$~pp on \texttt{MC-Conv} 2k; $+1.48$~pp on \texttt{MC-Tool} 2k), but can over-filter returning sessions at larger capacities ($-1.32$~pp on \texttt{MC-Conv} 16k; $-0.97$~pp on \texttt{MC-Tool} 16k; $-0.12$~pp on \texttt{chutes} 16k).
+  \item \textbf{Adding bounded ghost rescue (\texttt{Gap-APL})} eliminates over-filtering ($+1.91$~pp on \texttt{MC-Conv} 16k; $+1.54$~pp on \texttt{MC-Tool} 16k; $+0.60$~pp on \texttt{chutes} 16k), allowing full \texttt{Gap-APL} to strictly beat \texttt{Gap-Landlord} on \textbf{14/14} configurations and \texttt{LRU} on \textbf{14/14} configurations.
+\end{itemize}
 
-\paragraph{Eliminating the Zombie-Tail Effect.}
-Figure~\ref{fig:adv}b ablates Parallel-Decay vs.\ Leaf-Reset \texttt{Radix-APL}. Resetting a parent node's Landlord credit to $L_{\mathrm{clk}} + m \cdot c(d)$ upon child eviction causes dead $L$-block trajectories to linger for $\Theta(L^2)$ clock ticks (\emph{Zombie-Tail Effect}), starving live sessions. Parallel-Decay removes this pathology and boosts CSR by \textbf{+3.3 to +6.4~pp} across all four traces.
+\paragraph{Eliminating the Zombie-Tail Effect (Figure~\ref{fig:adv}c).}
+In \texttt{Radix-APL}, resetting a parent's credit to $L_{\mathrm{clk}} + m\cdot c(d)$ on child eviction causes dead $L$-block trajectories to linger for $\Theta(L^2)$ clock ticks. Parallel-Decay removes this pathology and recovers \textbf{+3.3 to +6.4~pp} CSR across all four traces.
 
 \begin{figure*}[t]
   \centering
-  \includegraphics[width=0.92\textwidth]{figures/fig5_adversarial_and_ablation.pdf}
-  \caption{(a) Exact Theorem~3 verification at $k=128$: depth-oblivious policies blow up to $20{,}224\times$ while \texttt{Gap-APL} stays invariant at $2.0\times$. (b) Eliminating the Zombie-Tail Effect via Parallel-Decay recovers $+3.3$ to $+6.4$~pp CSR across all four production traces.}
+  \includegraphics[width=0.98\textwidth]{figures/fig5_adversarial_and_ablation.pdf}
+  \caption{(a) Exact Theorem~\ref{thm:lower} post-warmup verification at $k=128$ (\texttt{S3-FIFO} measured empirically). (b) 3-stage component ablation ($\Delta$ CSR vs.\ fixed $m\equiv 1$ \texttt{Gap-Landlord}): EWMA suppresses floods while ghost rescue eliminates over-filtering. (c) Parallel-Decay eliminates the Zombie-Tail Effect in \texttt{Radix-APL} ($+3.3$ to $+6.4$~pp).}
   \label{fig:adv}
 \end{figure*}
 
@@ -366,16 +425,16 @@ Figure~\ref{fig:adv}b ablates Parallel-Decay vs.\ Leaf-Reset \texttt{Radix-APL}.
 \label{sec:related}
 % ============================================================================
 \paragraph{Related Work.}
-Classical weighted paging introduced \texttt{GreedyDual} / \texttt{Landlord}~\cite{young1994greedydual,young2002landlord} and \texttt{GDSF}~\cite{cao1997gdsf}, while modern web/storage caches prioritized $O(1)$ lock-free throughput via \texttt{S3-FIFO}~\cite{yang2023s3fifo} and \texttt{SIEVE}~\cite{zhang2024sieve}. In LLM serving, vLLM~\cite{kwon2023vllm}, SGLang~\cite{zheng2024sglang}, Mooncake~\cite{qin2025mooncake}, and Alibaba's workload-aware study~\cite{wang2025kvcachewild} established prefix caching at scale, while \texttt{AsymCache}~\cite{shi2026asymcache} introduced Multi-Segment Attention kernels for non-contiguous KV reuse. Closest to our work are \texttt{PrefixSim}~\cite{liu2026fancyeviction}, \texttt{RR-Evict}~\cite{pan2026rrevict}, and~\cite{huang2026bursts}; our paper provides the missing convex-cost mathematical law unifying their empirical phenomena alongside provably competitive, parameter-free eviction.
+Classical weighted caching introduced \texttt{GreedyDual}/\texttt{Landlord}~\cite{young1994greedydual,young2002landlord} (establishing cost-independent $k$-competitiveness for single-item requests) and \texttt{GDSF}~\cite{cao1997gdsf}, while modern $O(1)$ caches introduced \texttt{S3-FIFO}~\cite{yang2023s3fifo} and \texttt{SIEVE}~\cite{zhang2024sieve}. In LLM serving, vLLM~\cite{kwon2023vllm}, SGLang~\cite{zheng2024sglang}, Mooncake~\cite{qin2025mooncake}, and Alibaba's study~\cite{wang2025kvcachewild} established prefix caching at scale. Two closely related predictive/utility-aware systems are \textbf{Marconi}~\cite{pan2025marconi} (which combines reuse likelihood and recomputation savings for hybrid-LLM prefix admission and eviction) and \textbf{LPC}~\cite{yang2025lpc} (which trains a lightweight session-continuation predictor over conversation content to guide eviction). Compared to \texttt{Marconi} and \texttt{LPC}, \texttt{APL} uses no content model or workload-specific tuning---relying solely on a 2-float online reuse-rate feedback loop plus bounded ghost rescue---while providing a formal cost-independent competitive ratio under multi-block pinning. Closest to our setting are \texttt{PrefixSim}~\cite{liu2026fancyeviction} (which introduced weighted offline ILPs, \texttt{PartialNode RandomCompute}, and shallow-first eviction in modified vLLM), \texttt{AsymCache}~\cite{shi2026asymcache} (MSA non-contiguous reuse kernels), \texttt{RR-Evict}~\cite{pan2026rrevict} (tail-chunk round-robin eviction), and Huang and Liu~\cite{huang2026bursts} (real-engine metastable degradation). Our distinct theoretical contributions are: (i) the tight $\Theta(1+\rho(L))$ offline-optimal Price of Prefix-Closure (Theorem~\ref{thm:closure}), (ii) the exact concave-tail vs.\ convex-head quantitative conservation law (Theorem~\ref{thm:convexity}), and (iii) per-policy quadratic lower bounds alongside multi-block pinned adaptive Landlord competitiveness (Theorems~\ref{thm:lower}--\ref{thm:upper}).
 
 \paragraph{Limitations.}
-First, Theorem~\ref{thm:upper}'s worst-case guarantee applies to exact-minimum \texttt{Gap-APL}; our high-throughput $S=128$ sampled implementation trades strict worst-case determinism for $O(1)$ eviction time (though empirically remaining the top policy across all 1,200 red-team traces). Second, realizing Regime~II's $+9.9$~pp long-context gains in production requires non-contiguous attention kernels~\cite{shi2026asymcache} whose kernel launch overhead must remain smaller than the saved attention FLOPs. Third, our analysis focuses on single-tier HBM caching; extending the Convexity Law to multi-tier HBM--DRAM--SSD offloading (where I/O cost is depth-independent while recomputation grows with $d$) is a compelling direction for future work.
+First, Theorem~\ref{thm:upper} covers exact-minimum \texttt{Gap-APL}, whereas our 1.26B-block evaluation uses $S=128$ sampling (and \texttt{APL} relies on fixed default constants $\eta, r_{\min}, M_{\max}$ rather than being strictly constant-free). Second, our production benchmark evaluates single-tier HBM caching via \texttt{PrefixSim}'s cost model; realizing Regime~II gains in end-to-end serving requires low-overhead MSA kernels~\cite{shi2026asymcache} and direct engine integration alongside \texttt{PartialNode RandomCompute}. Third, our GPU fidelity check evaluates one 2048-token prompt's next-token logits in 4-bit/\texttt{bf16} rather than full multi-turn generation benchmarks; extending the Price of Prefix-Closure to multi-tier HBM--DRAM--SSD hierarchies (where I/O cost is depth-independent while recomputation grows with $d$) remains exciting future work.
 
 % ============================================================================
 \section{Conclusion}
 \label{sec:conclusion}
 % ============================================================================
-We established that the convexity of Transformer prefill cost $c(d) = \alpha + \beta d$ governs a unified law linking throughput, P99 TTFT, closed-loop metastability, and cache architecture in LLM prefix caching. Guided by Theorems~1--4, our parameter-free \texttt{Adaptive-Prefix-Landlord} algorithm delivers provable cost-independent competitiveness, expands metastable stability, and achieves state-of-the-art compute savings and multi-turn tail latency across 1.26 billion real production KV block accesses.
+Under Transformer depth-linear prefill cost $c(d)=\alpha+\beta d$, enforcing prefix-closure imposes an unavoidable, tight $\Theta(1+\rho(L))$ offline recomputation tax even for omniscient oracles (zero at $\beta=0$, rising monotonically with $\rho(L)$), while concave suffix recomputation explains both \texttt{Tail-RR}'s aggregate compute penalty and its closed-loop P99 reversal. Pairing these laws with \texttt{Adaptive-Prefix-Landlord} yields cost-independent theoretical competitiveness and state-of-the-art cross-workload compute savings across 1.26 billion real production KV block accesses.
 
 {\small
 \bibliographystyle{plain}

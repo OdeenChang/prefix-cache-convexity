@@ -1,0 +1,100 @@
+\begin{thebibliography}{10}
+
+\bibitem{cao1997gdsf}
+Pei Cao and Sandy Irani.
+\newblock Cost-aware {WWW} proxy caching algorithms.
+\newblock In {\em USENIX Symposium on Internet Technologies and Systems
+  (USITS)}, 1997.
+
+\bibitem{huang2026bursts}
+Wen Huang and Jack Liu.
+\newblock Bursts that outlast themselves: Persistent degradation in
+  prefix-cached agent serving.
+\newblock arXiv:2611.13412, 2026.
+
+\bibitem{kwon2023vllm}
+Woosuk Kwon, Zhuohan Li, Siyuan Zhuang, Ying Sheng, Lianmin Zheng, Cody~Hao Yu,
+  Joseph~E. Gonzalez, Hao Zhang, and Ion Stoica.
+\newblock Efficient memory management for large language model serving with
+  {PagedAttention}.
+\newblock In {\em Proceedings of the 29th Symposium on Operating Systems
+  Principles (SOSP)}, 2023.
+
+\bibitem{liu2026fancyeviction}
+Yiyu Liu, Minlan Yu, and Juncheng Yang.
+\newblock When fancy eviction fails: Rethinking cache replacement for {LLM}
+  prefix reuse.
+\newblock arXiv:2609.28870, 2026.
+
+\bibitem{pan2025marconi}
+Rui Pan, Zhuang Wang, Zhen Jia, Can Karakus, Luca Zancato, Tri Dao, Ravi
+  Netravali, and Yida Wang.
+\newblock Marconi: Prefix caching for the era of hybrid {LLMs}.
+\newblock In {\em Proceedings of Machine Learning and Systems (MLSys)}, 2025.
+
+\bibitem{pan2026rrevict}
+Zaifeng Pan, Chris Wu, Zhengding Hu, Xinwei Qiang, Zhongkai Yu, and Yufei Ding.
+\newblock {RR-Evict}: Fine-grained prefix cache eviction beyond {LRU} for
+  agentic {LLM} serving.
+\newblock arXiv:2609.32278, 2026.
+
+\bibitem{qin2025mooncake}
+Ruoyu Qin, Zheming Li, Weiran He, Mingxing Zhang, Yongwei Wu, Weimin Zheng, and
+  Xinran Xu.
+\newblock Mooncake: A {KVCache}-centric disaggregated architecture for {LLM}
+  serving.
+\newblock In {\em 23rd USENIX Conference on File and Storage Technologies (FAST
+  25)}, 2025.
+
+\bibitem{shi2026asymcache}
+Chunan Shi, Yilei Chen, Yilin Chen, Xupeng Miao, and Bin Cui.
+\newblock Multi-segment attention: Enabling efficient {KV}-cache management for
+  faster large language model serving.
+\newblock arXiv:2606.02964, 2026.
+
+\bibitem{wang2025kvcachewild}
+Jiahao Wang, Jinbo Han, Xingda Wei, Sijie Shen, Dingyan Zhang, Chenguang Fang,
+  Rong Chen, Wenyuan Yu, and Haibo Chen.
+\newblock {KVCache} cache in the wild: Characterizing and optimizing {KVCache}
+  cache at a large cloud provider.
+\newblock In {\em 2025 USENIX Annual Technical Conference (USENIX ATC 25)},
+  2025.
+
+\bibitem{yang2025lpc}
+Dongsheng Yang, Austin Li, Kai Li, and Wyatt Lloyd.
+\newblock Learned prefix caching for efficient {LLM} inference.
+\newblock In {\em Advances in Neural Information Processing Systems (NeurIPS)},
+  2025.
+
+\bibitem{yang2023s3fifo}
+Juncheng Yang, Yazhuo Zhang, Ziyue Qiu, Yao Yue, and Rashmi Vinayak.
+\newblock {FIFO} queues are all you need for cache eviction.
+\newblock In {\em Proceedings of the 29th Symposium on Operating Systems
+  Principles (SOSP)}, 2023.
+
+\bibitem{young1994greedydual}
+Neal~E. Young.
+\newblock The $k$-server dual and loose competitiveness for paging.
+\newblock {\em Algorithmica}, 11(6):525--541, 1994.
+
+\bibitem{young2002landlord}
+Neal~E. Young.
+\newblock On-line file caching.
+\newblock {\em Algorithmica}, 33(3):371--383, 2002.
+
+\bibitem{zhang2024sieve}
+Yazhuo Zhang, Juncheng Yang, Yao Yue, Ymir Vigfusson, and K.~V. Rashmi.
+\newblock {SIEVE} is simpler than {LRU}: an efficient turn-key eviction
+  algorithm for web caches.
+\newblock In {\em 21st USENIX Symposium on Networked Systems Design and
+  Implementation (NSDI 24)}, 2024.
+
+\bibitem{zheng2024sglang}
+Lianmin Zheng, Liangsheng Yin, Zhiqiang Xie, Chuyue Sun, Jeff Huang, Cody~Hao
+  Yu, Shiyi Cao, Christos Kozyrakis, Ion Stoica, Joseph~E. Gonzalez, Clark
+  Barrett, and Ying Sheng.
+\newblock {SGLang}: Efficient execution of structured language model programs.
+\newblock In {\em Advances in Neural Information Processing Systems (NeurIPS)},
+  2024.
+
+\end{thebibliography}

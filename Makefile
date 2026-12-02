@@ -1,9 +1,9 @@
 CXX := g++
 CXXFLAGS := -O3 -std=c++20 -fopenmp -march=native -Iinclude
 
-.PHONY: all clean test verify-thm3 closed-loop figures audit
+.PHONY: all clean test verify-thm3 closed-loop closed-loop-crn figures audit
 
-all: bin/full_benchmark bin/radix_pd_benchmark bin/closed_loop_10seed bin/verify_thm3a_exact
+all: bin/full_benchmark bin/radix_pd_benchmark bin/closed_loop_10seed bin/closed_loop_20seed_crn bin/verify_thm3a_exact
 
 bin:
 	mkdir -p bin
@@ -16,6 +16,12 @@ bin/radix_pd_benchmark: src/radix_pd_benchmark.cpp | bin
 
 bin/closed_loop_10seed: src/closed_loop_10seed.cpp | bin
 	$(CXX) $(CXXFLAGS) $< -o $@
+
+bin/closed_loop_20seed_crn: src/closed_loop_20seed_crn.cpp | bin
+	$(CXX) $(CXXFLAGS) $< -o $@
+
+closed-loop-crn: bin/closed_loop_20seed_crn
+	./bin/closed_loop_20seed_crn
 
 bin/verify_thm3a_exact: src/verify_thm3a_exact.cpp | bin
 	$(CXX) $(CXXFLAGS) $< -o $@
