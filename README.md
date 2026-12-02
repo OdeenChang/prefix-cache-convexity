@@ -2,6 +2,7 @@
 
 **Throughput–Tail-Latency Tradeoffs, the Price of Prefix-Closure, and Competitive Eviction for LLM Serving**
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24739446.svg)](https://doi.org/10.5281/zenodo.24739446)
 [![Paper PDF](https://img.shields.io/badge/Paper-PDF%20(9%20pages)-b31b1b.svg)](paper/main.pdf)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20%20%2F%20OpenMP-00599C.svg)](#quick-start)
@@ -114,9 +115,11 @@ auto [hits, recompute_cost] = cache.serve_request(request_block_ids);
 
 ```bibtex
 @misc{zhang2026convexityprefix,
-  title  = {The Convexity Law of Prefix Caching: Throughput--Tail-Latency Tradeoffs, the Price of Prefix-Closure, and Competitive Eviction},
-  author = {Zhang, Yuyang},
-  year   = {2026},
-  url    = {https://github.com/OdeenChang/prefix-cache-convexity}
+  title     = {The Convexity Law of Prefix Caching: Throughput--Tail-Latency Tradeoffs, the Price of Prefix-Closure, and Competitive Eviction},
+  author    = {Zhang, Yuyang},
+  year      = {2026},
+  publisher = {Zenodo},
+  doi       = {10.5281/zenodo.24739446},
+  url       = {https://doi.org/10.5281/zenodo.24739446}
 }
 ```
