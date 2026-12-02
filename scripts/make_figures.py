@@ -66,23 +66,23 @@ def make_fig1():
     data = json.load(open(f"{RES_DIR}/exact_offline_thm1.json"))
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(9.4, 3.45))
 
-    # Panel (a): Worst-Case Family Exact MILP (L=8, k=9) vs Tight Lower & Upper Bounds
+    # Panel (a): Worst-Case Family Exact MILP from Shared Warmed State S_warm (L=8, k=9)
     wc8 = [r for r in data["worst_case_family"] if r["L"] == 8]
     xs = [r["beta_over_alpha"] for r in wc8]
     lbs = [r["lower_bound"] for r in wc8]
     ubs = [r["upper_bound"] for r in wc8]
-    ss = [r["ratio_steady"] for r in wc8]
+    wm = [r["ratio_warm"] for r in wc8]
 
     ax1.fill_between(xs, lbs, ubs, color="#1f77b4", alpha=0.13, label="Theorem 1 tight band $[\\mathrm{LB}, \\mathrm{UB}]$")
     ax1.plot(xs, ubs, "--", color="#d62728", lw=1.8, label="Upper bound $1 + \\frac{\\beta(L-1)}{\\alpha}$")
-    ax1.plot(xs, lbs, ":", color="#1f77b4", lw=1.9, label="Lower bound $1 + \\frac{\\beta(L-1)}{2\\alpha}$")
-    ax1.plot(xs, ss, "o-", color="#2ca02c", lw=2.2, markersize=5.5, label="Exact MILP steady-state ($L=8$)")
+    ax1.plot(xs, lbs, ":", color="#1f77b4", lw=2.2, label="Lower bound $1 + \\frac{\\beta(L-1)}{2\\alpha}$")
+    ax1.plot(xs, wm, "o", color="#2ca02c", markersize=6.0, zorder=5, label="Exact MILP from $S_{\\mathrm{warm}}$ ($L=8$)")
     ax1.scatter([0.0], [1.0], color="black", s=45, zorder=6)
     ax1.annotate("Exact $1.00\\times$ at $\\beta=0$\n(500/500 trees)", xy=(0.0, 1.0), xytext=(1.65, 2.2),
                  arrowprops=dict(arrowstyle="->", lw=0.9, color="black"), fontsize=7.5)
     ax1.set_xlabel("Depth-Cost Slope Ratio $\\beta / \\alpha$")
-    ax1.set_ylabel("Offline Ratio $\\mathrm{OPT}_{\\mathrm{PC}} / \\mathrm{OPT}_{\\mathrm{GT}}$")
-    ax1.set_title("(a) Theorem 1: Tight Bounds & Exact MILP ($L=8$)")
+    ax1.set_ylabel("Warmed-State Ratio $\\mathrm{OPT}_{\\mathrm{PC}} / \\mathrm{OPT}_{\\mathrm{GT}}$")
+    ax1.set_title("(a) Theorem 1: Tight Bounds & Warmed MILP ($L=8$)")
     ax1.legend(loc="upper left", frameon=True, framealpha=0.92)
 
     # Panel (b): Real Production Prefix-Tree Slices — Exact Non-Cold Capacity-Miss Ratio vs beta/alpha

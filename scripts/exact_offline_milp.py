@@ -21,10 +21,14 @@ from scipy.optimize import milp, LinearConstraint, Bounds
 from scipy.sparse import csc_matrix
 
 
-def solve_exact_offline(reqs, parents, depths, k, alpha, beta, prefix_closed=False):
+def solve_exact_offline(reqs, parents, depths, k, alpha, beta, prefix_closed=False, initial_cache=None):
     N = len(reqs)
+    init_set = set(initial_cache) if initial_cache is not None else set()
     first_seen = {}
     last_seen = {}
+    for u in init_set:
+        first_seen[u] = -1
+        last_seen[u] = -1
     for t, r in enumerate(reqs):
         for u in r:
             if u not in first_seen:
@@ -32,6 +36,9 @@ def solve_exact_offline(reqs, parents, depths, k, alpha, beta, prefix_closed=Fal
             last_seen[u] = t
 
     total_cost = sum(alpha + beta * depths[u] for r in reqs for u in r)
+
+    # First-request hits from initial_cache (t = 0)
+    init_saved = sum(alpha + beta * depths[u] for u in reqs[0] if u in init_set)
 
     var_idx = {}
     var_list = []
@@ -45,7 +52,9 @@ def solve_exact_offline(reqs, parents, depths, k, alpha, beta, prefix_closed=Fal
 
     n_vars = len(var_list)
     if n_vars == 0:
-        return total_cost, total_cost, 0.0
+        opt_cost = total_cost - init_saved
+        csr = (init_saved / total_cost) * 100.0 if total_cost > 0 else 0.0
+        return opt_cost, total_cost, csr
 
     c = np.zeros(n_vars, dtype=np.float64)
     for t in range(N - 1):
@@ -77,6 +86,10 @@ def solve_exact_offline(reqs, parents, depths, k, alpha, beta, prefix_closed=Fal
 
     for idx, (t, u) in enumerate(var_list):
         if u not in req_sets[t]:
+            if t == 0:
+                # Can only be kept at t=0 if already in init_set (automatically true since fs <= 0 and u not in req_sets[0] => u in init_set)
+                assert u in init_set
+                continue
             prev_idx = var_idx[(t - 1, u)]
             rows.append(row_id); cols.append(idx); vals.append(1.0)
             rows.append(row_id); cols.append(prev_idx); vals.append(-1.0)
@@ -101,7 +114,7 @@ def solve_exact_offline(reqs, parents, depths, k, alpha, beta, prefix_closed=Fal
     if res.status != 0:
         raise RuntimeError(f"MILP failed: {res.status} {res.message}")
 
-    saved = -float(res.fun)
+    saved = init_saved - float(res.fun)
     opt_cost = total_cost - saved
     csr = (saved / total_cost) * 100.0 if total_cost > 0 else 0.0
     return opt_cost, total_cost, csr
@@ -210,7 +223,8 @@ def test_unit_cost_equality(n_trials=500):
 
 
 def test_worst_case_family():
-    """Uncapped Theorem 1 construction: M = 1 (k = L + 1), 2 shallow items a0, a1, R = 6 rounds."""
+    """Uncapped Theorem 1 construction: M = 1 (k = L + 1), true warmup W = (P, a_0),
+    followed by R rounds starting with missing block a_1 = L + M."""
     rows = []
     for L in [4, 8, 12]:
         k = L + 1
@@ -221,29 +235,39 @@ def test_worst_case_family():
             parents[L + j] = -1
             depths[L + j] = 0
         P = list(range(L))
+        S_warm = set(P) | {L + j for j in range(M)}  # Exact k-block warmed state: P + a_0..a_{M-1}
         for ratio in [0.0, 0.25, 0.5, 1.0, 2.0, 5.0]:
             alpha, beta = 1.0, ratio
             T = (M + 1) * (int(math.ceil(2 + beta * (L - 1) / alpha)) + 1)
-            # Use R=5 rounds (enough to show exact steady-state convergence without huge MILP)
             R = 5 if T <= 40 else 3
-            reqs = [P]
+            # Post-warmup rounds starting with missing shallow block a_M (= L + M)
+            rounds_reqs = []
             for _ in range(R):
                 for t in range(T):
-                    reqs.append([L + (t % (M + 1))])
-                reqs.append(P)
-            opt_gt, _, csr_gt = solve_exact_offline(reqs, parents, depths, k, alpha, beta, False)
-            opt_pc, _, csr_pc = solve_exact_offline(reqs, parents, depths, k, alpha, beta, True)
-            cold = sum(alpha + beta * i for i in range(L)) + (M + 1) * alpha
-            ss_gt = opt_gt - cold
-            ss_pc = opt_pc - cold
+                    idx = (M + t) % (M + 1)
+                    rounds_reqs.append([L + idx])
+                rounds_reqs.append(P)
+            # 1) Exact MILP from shared warmed state S_warm
+            warm_gt, _, _ = solve_exact_offline(rounds_reqs, parents, depths, k, alpha, beta, False, initial_cache=S_warm)
+            warm_pc, _, _ = solve_exact_offline(rounds_reqs, parents, depths, k, alpha, beta, True, initial_cache=S_warm)
+            # 2) Exact MILP from empty cache S_0 = empty with explicit warmup W = (P, a_0..a_{M-1})
+            full_reqs = [P] + [[L + j] for j in range(M)] + rounds_reqs
+            full_gt, _, csr_gt = solve_exact_offline(full_reqs, parents, depths, k, alpha, beta, False)
+            full_pc, _, csr_pc = solve_exact_offline(full_reqs, parents, depths, k, alpha, beta, True)
+            c_warm = sum(alpha + beta * i for i in range(L)) + M * alpha
+            # Verify empty-cache minus C_warm matches shared-warmed-state EXACTLY!
+            assert abs((full_gt - c_warm) - warm_gt) < 1e-6, (full_gt - c_warm, warm_gt)
+            assert abs((full_pc - c_warm) - warm_pc) < 1e-6, (full_pc - c_warm, warm_pc)
             lb = 1.0 + beta * (L - 1) / (2.0 * alpha)
             ub = 1.0 + beta * (L - 1) / alpha
             rows.append({
                 "L": L, "k": k, "T": T, "R": R,
                 "beta_over_alpha": ratio, "rho": beta * L / (2.0 * alpha),
-                "opt_gt": opt_gt, "opt_pc": opt_pc,
-                "ratio_full": opt_pc / opt_gt,
-                "ratio_steady": ss_pc / ss_gt if ss_gt > 0 else 1.0,
+                "c_warm": c_warm,
+                "opt_gt_warm": warm_gt, "opt_pc_warm": warm_pc,
+                "opt_gt_full": full_gt, "opt_pc_full": full_pc,
+                "ratio_warm": warm_pc / warm_gt,
+                "ratio_full": full_pc / full_gt,
                 "lower_bound": lb, "upper_bound": ub,
                 "csr_gt": csr_gt, "csr_pc": csr_pc,
             })
@@ -395,11 +419,13 @@ def main():
 
     print("\n=== 2. Theorem 1 Uncapped Worst-Case Family Exact MILP ===")
     wc_rows = test_worst_case_family()
-    print(f"{'L':>3} {'b/a':>5} {'rho':>5} {'T':>4} {'LB':>6} {'Full':>7} {'Steady':>7} {'UB':>6}")
+    print(f"{'L':>3} {'b/a':>5} {'rho':>5} {'T':>4} {'LB':>6} {'Full':>7} {'Warmed':>7} {'UB':>6}")
     for r in wc_rows:
         print(f"{r['L']:3d} {r['beta_over_alpha']:5.2f} {r['rho']:5.2f} {r['T']:4d} "
-              f"{r['lower_bound']:6.2f} {r['ratio_full']:7.3f} {r['ratio_steady']:7.3f} {r['upper_bound']:6.2f}")
+              f"{r['lower_bound']:6.2f} {r['ratio_full']:7.3f} {r['ratio_warm']:7.3f} {r['upper_bound']:6.2f}")
         assert r["ratio_full"] <= r["upper_bound"] + 1e-6
+        assert r["ratio_warm"] <= r["upper_bound"] + 1e-6
+        assert abs(r["ratio_warm"] - r["lower_bound"]) < 1e-6, (r["ratio_warm"], r["lower_bound"])
 
     print("\n=== 3. Real Production Prefix-Tree Slices: Exact MILP OPT_PC vs OPT_GT ===")
     slices = []
