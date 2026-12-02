@@ -3,7 +3,7 @@
 **The Price of Prefix-Closure, Throughput–Tail-Latency Tradeoffs, and Competitive Eviction for LLM Serving**
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24739445.svg)](https://doi.org/10.5281/zenodo.24739445)
-[![Paper PDF](https://img.shields.io/badge/Paper-PDF%20(11%20pages%2C%20v2)-b31b1b.svg)](paper/main.pdf)
+[![Paper PDF](https://img.shields.io/badge/Paper-PDF%20(12%20pages%2C%20v2.1)-b31b1b.svg)](paper/main.pdf)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20%20%2F%20OpenMP-00599C.svg)](#quick-start)
 

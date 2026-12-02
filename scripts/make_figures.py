@@ -223,7 +223,7 @@ def make_fig4():
         xs = [float(r["lambda"]) for r in sub]
         ys = [float(r["mean_post_csr"]) for r in sub]
         ax1.plot(xs, ys, marker=mk, ls=ls, color=COLORS[p], lw=2.2 if "APL" in p else 1.5, label=p)
-    ax1.set_xlabel("Session Arrival Rate $\\lambda$ (req/s)")
+    ax1.set_xlabel("Session Arrival Rate $\\lambda_{\\mathrm{session}}$ (sessions/s)")
     ax1.set_ylabel("Post-Burst Steady-State CSR (%)")
     ax1.set_title("(a) Homogeneous Agents (20-Seed CRN)")
 
@@ -235,7 +235,7 @@ def make_fig4():
     ins1.set_xticks(np.arange(len(cp_lbls)))
     ins1.set_xticklabels(cp_lbls)
     ins1.set_ylabel("Coll. / 20", fontsize=6.8)
-    ins1.set_title("Burst @ $\\lambda=2.2$ (No-Burst: 0/20 all)", fontsize=6.8)
+    ins1.set_title("Burst @ $\\lambda_{\\mathrm{sess}}=2.2$ (No-Burst: 0/20 all)", fontsize=6.5)
     ins1.tick_params(labelsize=6.5)
     for idx, v in enumerate(b_cnt):
         ins1.text(idx, v + 0.6, f"{v}/20", ha="center", fontsize=6.0, fontweight="bold")
@@ -248,7 +248,7 @@ def make_fig4():
         ys = [float(r["mean_p99_ttft"]) for r in sub]
         ax2.plot(xs, ys, marker=mk, ls=ls, color=COLORS[p], lw=2.2 if "APL" in p else 1.5, label=p)
     ax2.set_yscale("log")
-    ax2.set_xlabel("Session Arrival Rate $\\lambda$ (req/s)")
+    ax2.set_xlabel("Session Arrival Rate $\\lambda_{\\mathrm{session}}$ (sessions/s)")
     ax2.set_ylabel("Post-Burst End-to-End P99 TTFT (s, log)")
     ax2.set_title("(b) Heterogeneous Skew + 1-Turn Flood (20-Seed CRN)")
 
@@ -258,7 +258,7 @@ def make_fig4():
     ins2.set_xticks(np.arange(len(cp_lbls)))
     ins2.set_xticklabels(cp_lbls)
     ins2.set_ylabel("Coll. / 20", fontsize=6.8)
-    ins2.set_title("Burst @ $\\lambda=4.5$ (No-Burst: $\\leq 1$/20)", fontsize=6.7)
+    ins2.set_title("Burst @ $\\lambda_{\\mathrm{sess}}=4.5$ (No-Burst: $\\leq 1$/20)", fontsize=6.5)
     ins2.tick_params(labelsize=6.5)
     for idx, v in enumerate(b_het):
         ins2.text(idx, v + 0.5, f"{v}/20", ha="center", fontsize=6.0, fontweight="bold")
